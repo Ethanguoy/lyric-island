@@ -4,6 +4,10 @@
 
 > 这是独立的社区插件，与 NonsPlayer 项目没有隶属或官方背书关系；"NonsPlayer" / "Nons" 仅用于说明兼容目标。
 
+![任务栏模式演示](docs/screenshots/demo-taskbar.gif)
+
+![灵动岛拖拽吸附演示](docs/screenshots/demo-island.gif)
+
 ![任务栏模式](docs/screenshots/taskbar.png)
 
 ![悬停模式](docs/screenshots/island.png)
