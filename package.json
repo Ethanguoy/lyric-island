@@ -2,6 +2,12 @@
   "name": "nons-plugin-lyric-island",
   "private": true,
   "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "author": "Ethanguoy",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ethanguoy/lyric-island.git"
+  },
   "type": "module",
   "scripts": {
     "build": "nons-plugin build"

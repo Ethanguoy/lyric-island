@@ -1,3 +1,13 @@
+/*
+ * Lyric parsing for the capsule.
+ *
+ * Portions of this file (netease metadata stripping, inline / same-time
+ * translation handling, parseLyricsContent, parseLyrics, offsetLyrics,
+ * lineIndexAt and wordScanProgress) are adapted from NonsPlayer
+ * (https://github.com/Miaoyww/Nons), Copyright Miaoyww 2026, licensed under
+ * GPL-3.0-or-later. NonsPlayer is distributed under GPL-3.0 and this plugin is
+ * distributed under AGPL-3.0-only; see LICENSES/ and NOTICE.md for details.
+ */
 import { parseLrc, parseQrc, parseTTML, parseYrc } from '@applemusic-like-lyrics/lyric'
 
 export interface LyricWord {

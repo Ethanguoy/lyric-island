@@ -1,3 +1,10 @@
+/*
+ * Playback state and lyric loading for the capsule.
+ *
+ * The lyric source fallback loop in `fetchLyrics` is adapted from NonsPlayer's
+ * `app/src/features/lyrics/load-lyrics.ts`, Copyright Miaoyww 2026, licensed
+ * under GPL-3.0-or-later (see NOTICE.md).
+ */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'

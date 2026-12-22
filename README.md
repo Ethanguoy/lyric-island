@@ -2,6 +2,8 @@
 
 给 [NonsPlayer](https://github.com/Miaoyww/Nons) 用的毛玻璃歌词胶囊：既能悬浮在桌面上像「灵动岛」一样吸附屏幕边缘，也能直接嵌进 Windows 任务栏里显示同步歌词。
 
+> 这是独立的社区插件，与 NonsPlayer 项目没有隶属或官方背书关系；"NonsPlayer" / "Nons" 仅用于说明兼容目标。
+
 ![任务栏模式](docs/screenshots/taskbar.png)
 
 ![悬停模式](docs/screenshots/island.png)
@@ -76,8 +78,14 @@ frontend/
 
 依赖：`@nonsplayer/plugin-sdk@3.0.0`、`@applemusic-like-lyrics/lyric@1.1.0`、`@tauri-apps/api`。
 
+### 与宿主内部命令的关系
+
+当前公开的 Nons 插件 API 不提供歌词时间轴，本插件在独立歌词窗口中通过 Tauri `invoke` 读取宿主内部命令/事件（`player_snapshot`、`track_lyrics`、`local_track_lyrics`、`lyric_correction`、`lyric_sources`、`lyric_global_offset` 及 `lyrics-updated` 等事件）来同步歌词。这些命令不是 Nons 承诺稳定的公开插件接口，Nons 升级后如调整内部命令，插件可能需要相应更新。如果你的插件环境不允许读取这些命令，请使用 Nons 内置桌面歌词。
+
 ## 许可证
 
 [AGPL-3.0-only](LICENSE)。
 
-打包进产物的 `@applemusic-like-lyrics/lyric` 使用 AGPL-3.0-only，因此本插件整体按 AGPL-3.0-only 发布；`@nonsplayer/plugin-sdk` 为 GPL-3.0-only，`@tauri-apps/api` 为 Apache-2.0 OR MIT。
+打包进产物的 `@applemusic-like-lyrics/lyric` / `@applemusic-like-lyrics/ttml` 使用 AGPL-3.0-only，因此本插件整体按 AGPL-3.0-only 发布；此外还包含 `pako`（MIT AND Zlib）和 `@tauri-apps/api`（Apache-2.0 OR MIT）。
+
+`frontend/lyrics.ts` 中部分歌词解析逻辑改编自 NonsPlayer（GPL-3.0，Copyright Miaoyww 2026），按 GPL-3.0 / AGPL-3.0 兼容方式署名并继续以 AGPL-3.0-only 分发。完整第三方声明见 [`NOTICE.md`](NOTICE.md)，许可证文本在 [`LICENSES/`](LICENSES/)；构建出的 ZIP 内 `assets/` 也附带 `LICENSE.txt`、`LICENSE-GPL-3.0.txt` 和 `NOTICE.md`。
