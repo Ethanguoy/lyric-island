@@ -1,0 +1,51 @@
+{
+  "id": "lyric-island",
+  "name": "歌词灵动岛 & 任务栏歌词",
+  "description": "毛玻璃质感的歌词灵动岛：可吸附屏幕边缘并带水滴回弹，也可嵌入 Windows 任务栏显示同步歌词；支持逐字高亮、翻译、长歌词滚动、上一首/播放暂停/下一首控制与鼠标穿透。",
+  "version": "1.0.0",
+  "repository": "https://github.com/Ethanguoy/lyric-island",
+  "frontend": "ui.mjs",
+  "permissions": [
+    "player:read",
+    "player:control",
+    "storage",
+    "ui",
+    "window:manage",
+    "process:spawn"
+  ],
+  "engines": {
+    "app": "^1.0.0",
+    "pluginApi": "^3.0.0",
+    "uiApi": "^3.0.0"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "autostart",
+        "slot": "main.overlay",
+        "export": "AutoStart"
+      }
+    ],
+    "windows": [
+      {
+        "id": "controller",
+        "export": "ControllerWindow"
+      }
+    ],
+    "pages": [
+      {
+        "id": "home",
+        "path": "/",
+        "export": "LyricIslandPage"
+      }
+    ],
+    "navigation": [
+      {
+        "id": "lyric-island-entry",
+        "label": "歌词灵动岛 · 任务栏歌词",
+        "page": "home",
+        "category": "tool"
+      }
+    ]
+  }
+}
