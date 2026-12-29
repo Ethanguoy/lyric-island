@@ -1,45 +1,74 @@
-# 歌词灵动岛 & 任务栏歌词 · NonsPlayer 插件
+# 歌词灵动岛 & 任务栏歌词
 
-给 [NonsPlayer](https://github.com/Miaoyww/Nons) 用的毛玻璃歌词胶囊：既能悬浮在桌面上像「灵动岛」一样吸附屏幕边缘，也能直接嵌进 Windows 任务栏里显示同步歌词。
+在 Windows 上为 [NonsPlayer](https://github.com/Miaoyww/NonsPlayer) 显示同步歌词。展开时可以看翻译、切歌和暂停，收起后只保留当前歌曲的封面。
 
-> 这是独立的社区插件，与 NonsPlayer 项目没有隶属或官方背书关系；"NonsPlayer" / "Nons" 仅用于说明兼容目标。
+![点击向下箭头收起歌词，拖动旋转的封面到左侧吸附，再点击封面展开](docs/screenshots/demo-fold.gif)
+
+*1.1.3 界面演示。动图和下方截图使用插件构建产物与模拟播放器数据录制。*
+
+[安装](#安装) · [调整水滴大小](#调整水滴大小) · [权限说明](#权限说明) · [从源码构建](#从源码构建)
+
+## 收起与展开
+
+点击最右侧的 **⌄** 收起歌词，单击封面即可回到原来的歌词位置。开启鼠标穿透后，请在 Nons 的「工具 → 歌词灵动岛 · 任务栏歌词」中关闭「收起歌词」。
+
+<img src="docs/screenshots/fold-expanded.png" alt="展开时，收起按钮位于下一首按钮的右侧" width="390">
+
+| 灵动岛贴顶 | 灵动岛贴左 | 任务栏收起 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/fold-top.png" alt="顶部磨砂水滴与旋转的圆形封面" width="220"> | <img src="docs/screenshots/fold-left.png" alt="吸附在左边缘的水滴" width="87"> | <img src="docs/screenshots/fold-cover.png" alt="任务栏上的圆角方形封面" width="95"> |
+
+- **灵动岛**会吸附到最近的屏幕边缘，底部停在任务栏上方。圆形封面每 20 秒转一圈，暂停时停在当前角度，继续播放时接着转。开启系统减少动态效果后，封面保持静止。
+- **任务栏**收起后显示静止的圆角方形封面。拖到左、中、右吸附区以外的位置后，可用设置页的「自定义」回到上次拖放的位置。两种模式分别记住位置。
+- **封面**在收起时始终显示，即使已关闭「展开时显示封面」。没有可用封面时显示音符。
+
+## 调整水滴大小
+
+在工具页调节 **宽度** 和 **字号**，水滴和封面会一起缩放。「收起歌词」下方会显示当前尺寸。为避免超宽的歌词条收起后仍占用过多屏幕，宽度带来的缩放限制在 90% 到 120% 之间。
+
+| 展开时的设置 | 默认宽度 350 px，字号 15 px | 宽度 500 px，字号 20 px |
+| --- | :---: | :---: |
+| 收起效果 | <img src="docs/screenshots/fold-top.png" alt="默认尺寸" width="220"> | <img src="docs/screenshots/fold-large.png" alt="调大宽度和字号后的水滴" width="260"> |
+| 水滴尺寸 | 126 × 60 px | 176 × 84 px |
+| 封面直径 | 48 px | 67 px |
+
+<details>
+<summary>查看显示模式、吸附位置和尺寸设置</summary>
+
+![工具页内的收起开关、实时尺寸提示与宽度和字号滑块](docs/screenshots/size-settings.png)
+
+</details>
+
+## 1.1.3 相比 1.0.0 的其他变化
+
+- **歌词同步**修复了时间戳略有偏差时翻译或罗马音丢失、普通 LRC 最后一行高亮过慢的问题。前奏期间显示歌手，快速切歌时先隐藏上一首歌词。
+- **播放性能**逐字高亮直接更新文字的显示范围，减少整窗重绘。暂停且状态不变时，跳过重复的状态写入。
+- **窗口置顶**移除了 PowerShell 助手和外部进程权限。如果歌词或封面被 Windows 任务栏遮挡，在工具页点击「重新定位并置顶」。
+
+<details>
+<summary>查看早期版本的任务栏与灵动岛拖动演示</summary>
 
 ![任务栏模式演示](docs/screenshots/demo-taskbar.gif)
 
 ![灵动岛拖拽吸附演示](docs/screenshots/demo-island.gif)
 
-![任务栏模式](docs/screenshots/taskbar.png)
-
-![悬停模式](docs/screenshots/island.png)
-
-## 功能
-
-- **毛玻璃胶囊**：透明独立窗口 + 半透明深色渐变 + 背景模糊，胶囊后面的桌面、窗口内容会被实时模糊。不调用系统 Acrylic，纯 CSS 实现。
-- **任务栏模式**：把歌词条放进 Windows 任务栏空白区（左 / 中 / 右 / 自定义位置），真正位于任务栏带内，而不是悬在任务栏上方。
-- **灵动岛模式**：可拖到屏幕任意位置，靠近边缘或四角时胶囊会像水滴一样被拉出一点形变，松手带回弹动画吸附到边缘；吸附位置和自由坐标都会记住。
-- **同步歌词**：逐字高亮扫描、翻译 / 歌手副行、长歌词自动水平循环滚动，短歌词保持静止。
-- **播放控制**：胶囊右侧有上一首 / 播放暂停 / 下一首三个按钮，播放中显示暂停图标，未播放时显示播放图标；点按钮不会误触拖动。
-- **可调外观**：宽度（默认 350px）、字号（默认 15px）、显示封面、显示翻译、鼠标穿透、显示开关。
-- **任务栏置顶保活**：Windows 任务栏本身是 topmost，点击任务栏后会把胶囊压到下面。插件用一个隐藏的 PowerShell 助手，在检测到胶囊被任务栏遮住时把它重新置顶，所以点击任务栏后胶囊很快会回到最上层。
-- 设置页在 Nons 的「工具」里：`歌词灵动岛 · 任务栏歌词`。
-
-![设置页](docs/screenshots/settings.png)
-
-![外观设置](docs/screenshots/settings-appearance.png)
+</details>
 
 ## 安装
 
-1. 下载本仓库 [Releases](../../releases) 里的 `lyric-island-1.0.0.zip`。
-2. 打开 Nons → 设置 → 插件 → 安装，选择这个 ZIP（也可以直接拖进去）。
-3. 启用插件并按提示确认权限。
-4. 打开 工具 → `歌词灵动岛 · 任务栏歌词`，选择显示模式。
+1. 从 [Releases](https://github.com/Ethanguoy/lyric-island/releases) 下载所需版本的插件 ZIP。如果还没有 1.1.3 的安装包，可按下方步骤从源码构建。
+2. 打开 Nons → 设置 → 插件 → 安装，选择 ZIP，也可以直接拖入。
+3. 启用插件并确认权限，进入「工具 → 歌词灵动岛 · 任务栏歌词」选择显示模式。
 
-首次安装默认是**任务栏模式 · 左侧**，宽度 350px，字号 15px，显示封面和翻译。
+首次安装默认使用**任务栏模式 · 左侧**，宽度 350 px，字号 15 px，显示封面和翻译。
 
 ### 从源码构建
 
+建议使用 Node.js 22.18+ 和 pnpm。测试使用 Node.js 自带的测试运行器和 TypeScript 支持。
+
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
+pnpm test
 pnpm build
 ```
 
@@ -54,13 +83,12 @@ pnpm build
 | `storage` | 保存设置、窗口位置等插件配置 |
 | `ui` | 在 Nons 工具页提供设置界面、在主窗口挂载自动启动组件 |
 | `window:manage` | 创建并控制独立歌词窗口 |
-| `process:spawn` | **仅任务栏模式**：启动隐藏的 PowerShell 置顶助手 |
 
-`process:spawn` 是敏感权限：助手脚本以 UTF-16LE + Base64 通过 `-EncodedCommand` 传入，只做「检测胶囊是否被任务栏盖住，是则重新置顶」这一件事，不写入文件、不联网。如果系统禁用 PowerShell 或你不愿授予该权限，灵动岛模式仍然完全可用；任务栏模式下胶囊也能显示和控制播放，只是点击任务栏后可能需要切换一下窗口才会重新置顶。
+旧版使用 `process:spawn` 启动 PowerShell 置顶助手。Nons 对该权限的说明包含管理子进程的标准输入和输出。1.1.0 已移除该权限和助手，收起、展开、贴边及播放控制均不启动外部程序。
 
 ## 已知限制
 
-- 仅支持 Windows（任务栏模式和置顶助手都是 Windows 专属）。在其他平台 `process:spawn` 和 `window:manage` 会被宿主拒绝。
+- 仅支持 Windows。点击任务栏后系统有时会将任务栏置于插件上方，插件不再自动抢回置顶。
 - 毛玻璃是 CSS `backdrop-filter`，需要 Nons 透明插件窗口能正常模糊背景；部分显卡 / 系统设置下系统会关闭背景模糊，此时胶囊会退化为半透明背景。
 - 任务栏模式请把胶囊放在任务栏左侧空白区或调窄宽度，避免遮住系统托盘图标。如果和 Nons 内置桌面歌词重叠，可在 Nons 设置 → 外观 / 歌词中关闭内置桌面歌词。
 - 极端低权限账号或音源返回受限时，Nons 本身可能无法播放某些歌曲（例如选 Hi-Res 又关闭「允许音质降级」），这与插件无关。
@@ -73,7 +101,7 @@ frontend/
   Island.tsx     独立窗口：毛玻璃胶囊、歌词渲染、拖动吸附、播放按钮
   IslandPage.tsx 设置页：显示模式、宽度、字号、开关
   config.ts      几何计算：屏幕指标、任务栏带、吸附、持久化格式
-  guard.ts       任务栏置顶助手（process:spawn）
+  Droplet.tsx    水滴屏轮廓、贴边过渡和收起后的封面样式
   useLyrics.ts   播放状态 / 歌词 / 封面订阅
   lyrics.ts      AMLL 歌词解析（LRC / QRC / TTML / YRC）
   window.ts      创建 / 更新 / 关闭独立窗口
@@ -84,9 +112,11 @@ frontend/
 
 ### 与宿主内部命令的关系
 
-当前公开的 Nons 插件 API 不提供歌词时间轴，本插件在独立歌词窗口中通过 Tauri `invoke` 读取宿主内部命令/事件（`player_snapshot`、`track_lyrics`、`local_track_lyrics`、`lyric_correction`、`lyric_sources`、`lyric_global_offset` 及 `lyrics-updated` 等事件）来同步歌词。这些命令不是 Nons 承诺稳定的公开插件接口，Nons 升级后如调整内部命令，插件可能需要相应更新。如果你的插件环境不允许读取这些命令，请使用 Nons 内置桌面歌词。
+本项目使用的 Nons 插件 SDK 3.0.0 不提供歌词时间轴，本插件在独立歌词窗口中通过 Tauri `invoke` 读取宿主内部命令/事件（`player_snapshot`、`track_lyrics`、`local_track_lyrics`、`lyric_correction`、`lyric_sources`、`lyric_global_offset` 及 `lyrics-updated` 等事件）来同步歌词。这些命令不是 Nons 承诺稳定的公开插件接口，Nons 升级后如调整内部命令，插件可能需要相应更新。如果你的插件环境不允许读取这些命令，请使用 Nons 内置桌面歌词。
 
 ## 许可证
+
+这是独立的社区插件，与 NonsPlayer 项目没有隶属或官方背书关系。「NonsPlayer」和「Nons」仅用于说明兼容目标。
 
 [AGPL-3.0-only](LICENSE)。
 
