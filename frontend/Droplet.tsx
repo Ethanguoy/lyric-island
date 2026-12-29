@@ -43,17 +43,26 @@ export const COMPACT_CSS = `
   transition: filter .18s ease, transform .36s cubic-bezier(.2,1.6,.4,1);
 }
 .li-artwork:hover, .li-drop:hover .li-notch-cover { filter: brightness(1.1); }
-.li-compact:active { cursor: grabbing; transform: scale(.94); }
+.li-compact:active { cursor: grabbing; }
+.li-artwork:active { transform: scale(.94); }
 .li-compact > * { pointer-events: none; }
 .li-notch {
   position: absolute; top: 50%; left: 50%; width: ${NOTCH_PATH_WIDTH}px; height: ${NOTCH_PATH_HEIGHT}px;
   clip-path: path('${NOTCH_PATH}');
+}
+.li-notch, .li-ball::before {
   background: linear-gradient(175deg, rgba(255,255,255,.20), rgba(255,255,255,.05) 65%),
     rgba(18,22,31,.42);
   backdrop-filter: blur(16px) saturate(1.35);
   -webkit-backdrop-filter: blur(16px) saturate(1.35);
 }
 .li-notch svg { display: block; }
+.li-ball .li-notch { display: none; }
+.li-ball::before {
+  content: ''; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: var(--li-ball-size); height: var(--li-ball-size); border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.35), 0 2px 5px rgba(0,0,0,.22);
+}
 .li-notch-cover {
   position: relative; display: grid; place-items: center;
   overflow: hidden; border-radius: 50%; background: rgba(0,0,0,.22);
@@ -94,9 +103,11 @@ export const COMPACT_CSS = `
   100% { scale: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .li-drop:not(.li-ball) .li-notch { animation: li-dock .16s ease-out; }
   .li-root:not(.li-moving) .li-artwork, .li-attached .li-capsule { animation: li-settle .42s ease-out; }
   .li-capsule { transition-property: transform, background, border-color, box-shadow, border-radius; }
 }
+@keyframes li-dock { from { opacity: .35; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .li-compact, .li-capsule.li-dragging { transition: none; }
 }

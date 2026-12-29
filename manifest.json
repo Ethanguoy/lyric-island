@@ -2,7 +2,7 @@
   "id": "lyric-island",
   "name": "歌词灵动岛 & 任务栏歌词",
   "description": "可贴边吸附的桌面歌词。收起后灵动岛以半透明磨砂水滴屏显示旋转的歌曲封面，任务栏显示方形封面。点击封面即可展开。",
-  "version": "1.1.3",
+  "version": "1.1.5",
   "repository": "https://github.com/Ethanguoy/lyric-island",
   "frontend": "ui.mjs",
   "permissions": [

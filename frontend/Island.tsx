@@ -15,27 +15,28 @@ import {
 import {
   DEFAULT_SETTINGS,
   EDGE_MARGIN,
+  FRAME_Y,
   RUNTIME_KEY,
   SNAP_THRESHOLD,
   SETTINGS_KEY,
+  ballLayout,
   capsuleHeight,
   capsuleWidth,
   clamp,
   computeLayout,
+  dragLayout,
+  dragModeAt,
   errorMessage,
-  islandDragBounds,
   moveIsland,
   nearestDock,
   notchSize,
   normalizePlacement,
+  placeBall,
   readPlacement,
   readSettings,
   screenMetrics,
   snapIsland,
   snapTaskbar,
-  taskbarDragBounds,
-  toOuterX,
-  toOuterY,
   toVisualX,
   toVisualY,
   writePlacement,
@@ -337,12 +338,8 @@ interface DragState {
   pointerId: number
   startScreenX: number
   startScreenY: number
-  startX: number
-  startY: number
-  width: number
-  height: number
-  capsuleW: number
-  capsuleH: number
+  startDesktopY: number
+  start: Layout
   mode: IslandMode
   moved: boolean
 }
@@ -406,7 +403,9 @@ export function ControllerWindow() {
   const { player, track, snapshotPending } = useNowPlaying()
   const [settings, setSettings] = useState<IslandSettings | null>(null)
   const [placement, setPlacement] = useState<Placement>({})
-  const [dragging, setDragging] = useState(false)
+  const [dragMode, setDragMode] = useState<IslandMode | null>(null)
+  const dragging = dragMode !== null
+  const [travelling, setTravelling] = useState(false)
   const capsuleRef = useRef<HTMLDivElement | null>(null)
 
   const settingsRef = useRef<IslandSettings>(DEFAULT_SETTINGS)
@@ -612,24 +611,22 @@ export function ControllerWindow() {
     if (target && target.closest('.li-ctl')) return
     if (animatingRef.current) return
     const active = settingsRef.current
-    const layout = layoutRef.current
-    const capW = capsuleWidth(layout.width)
-    const capH = capsuleHeight(layout.height)
+    // Wait for the drag threshold before actually changing the native window.
+    const layout = active.collapsed && active.mode === 'island'
+      ? ballLayout(layoutRef.current, notchSize(active).depth)
+      : layoutRef.current
     dragRef.current = {
       pointerId: event.pointerId,
       startScreenX: event.screenX,
       startScreenY: event.screenY,
-      startX: layout.x,
-      startY: layout.y,
-      width: layout.width,
-      height: layout.height,
-      capsuleW: capW,
-      capsuleH: capH,
+      // Map pointer deltas into the same desktop coordinates used by computeLayout.
+      // Capture the original client offset before a docked notch shrinks into a ball.
+      startDesktopY: layoutRef.current.y + FRAME_Y + event.clientY - event.currentTarget.getBoundingClientRect().top,
+      start: layout,
       mode: active.mode,
       moved: false
     }
     draggingRef.current = true
-    setDragging(true)
     try {
       event.currentTarget.setPointerCapture(event.pointerId)
     } catch {
@@ -645,94 +642,42 @@ export function ControllerWindow() {
       const metrics = screenMetrics()
       const dx = event.screenX - drag.startScreenX
       const dy = event.screenY - drag.startScreenY
-      // Ignore hand jitter so a plain click never nudges the capsule.
-      if (!drag.moved) {
-        if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return
-        drag.moved = true
-      }
-      const rawX = drag.startX + dx
-      const rawY = drag.mode === 'island' ? drag.startY + dy : drag.startY
-      let pullX = 0
-      let pullY = 0
-      let strength = 0
-      let outerX: number
-      let outerY: number
-
+      if (!drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return
+      const mode = dragModeAt(drag.mode, drag.startDesktopY + dy, metrics)
+      if (!drag.moved || drag.mode !== mode) setDragMode(mode)
+      drag.moved = true
+      drag.mode = mode
+      const next = dragLayout(drag.start, dx, dy, mode, settingsRef.current, metrics)
       const zone = SNAP_THRESHOLD + 28
-      if (drag.mode === 'island') {
-        const bounds = islandDragBounds(drag.capsuleW, drag.capsuleH, metrics)
-        let vx = toVisualX(rawX)
-        let vy = toVisualY(rawY)
-        const maxVX = metrics.width - drag.capsuleW
-        const maxVY = metrics.availHeight - drag.capsuleH
-
-        const leftDist = Math.max(0, vx)
-        const rightDist = Math.max(0, maxVX - vx)
-        const topDist = Math.max(0, vy)
-        const bottomDist = Math.max(0, maxVY - vy)
-        if (leftDist < zone) {
-          const t = clamp(1 - leftDist / zone, 0, 1)
-          pullX = -t
-          strength = Math.max(strength, t)
-        } else if (rightDist < zone) {
-          const t = clamp(1 - rightDist / zone, 0, 1)
-          pullX = t
-          strength = Math.max(strength, t)
-        }
-        if (topDist < zone) {
-          const t = clamp(1 - topDist / zone, 0, 1)
-          pullY = -t
-          strength = Math.max(strength, t)
-        } else if (bottomDist < zone) {
-          const t = clamp(1 - bottomDist / zone, 0, 1)
-          pullY = t
-          strength = Math.max(strength, t)
-        }
-        outerX = Math.round(clamp(toOuterX(clamp(vx, 0, maxVX)), bounds.minX, bounds.maxX))
-        outerY = Math.round(clamp(toOuterY(clamp(vy, 0, maxVY)), bounds.minY, bounds.maxY))
-      } else {
-        const bounds = taskbarDragBounds(drag.capsuleW, metrics)
-        let vx = toVisualX(rawX)
-        const maxVX = metrics.width - drag.capsuleW
-        const leftDist = Math.max(0, vx)
-        const rightDist = Math.max(0, maxVX - vx)
-        if (leftDist < zone) {
-          const t = clamp(1 - leftDist / zone, 0, 1)
-          pullX = -t
-          strength = t
-        } else if (rightDist < zone) {
-          const t = clamp(1 - rightDist / zone, 0, 1)
-          pullX = t
-          strength = t
-        }
-        outerX = Math.round(clamp(toOuterX(clamp(vx, 0, maxVX)), bounds.minX, bounds.maxX))
-        outerY = drag.startY
-      }
-      applyPull(pullX, pullY, strength)
-      pendingRef.current = {
-        x: outerX,
-        y: outerY,
-        width: drag.width,
-        height: drag.height
-      }
+      const pull = (start: number, end: number) =>
+        start < zone ? start / zone - 1 : end < zone ? 1 - end / zone : 0
+      const x = toVisualX(next.x)
+      const y = toVisualY(next.y)
+      const pullX = pull(x, metrics.width - x - capsuleWidth(next.width))
+      const pullY = mode === 'island' ? pull(y, metrics.availHeight - y - capsuleHeight(next.height)) : 0
+      applyPull(pullX, pullY, Math.max(Math.abs(pullX), Math.abs(pullY)))
+      pendingRef.current = next
       if (!frameRef.current) frameRef.current = requestAnimationFrame(flushMove)
     },
     [applyPull, flushMove]
   )
 
   const animateTo = useCallback(
-    (from: Layout, to: Layout, duration: number, easing: (t: number) => number) => {
+    (from: Layout, to: Layout, duration: number, easing: (t: number) => number, asBall = false) => {
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current)
       animatingRef.current = true
+      // Keep the cover round until it reaches the edge. Only then grow the shoulders.
+      const end = asBall ? ballLayout(to, capsuleWidth(from.width)) : to
+      setTravelling(asBall)
       const started = performance.now()
       const step = (now: number) => {
         const t = clamp((now - started) / duration, 0, 1)
         const eased = easing(t)
-        const bounds: Layout = {
-          x: Math.round(from.x + (to.x - from.x) * eased),
-          y: Math.round(from.y + (to.y - from.y) * eased),
-          width: to.width,
-          height: to.height
+        const bounds: Layout = t === 1 ? to : {
+          x: Math.round(from.x + (end.x - from.x) * eased),
+          y: Math.round(from.y + (end.y - from.y) * eased),
+          width: end.width,
+          height: end.height
         }
         layoutRef.current = bounds
         send(bounds)
@@ -741,6 +686,7 @@ export function ControllerWindow() {
         } else {
           animFrameRef.current = 0
           animatingRef.current = false
+          if (asBall) setTravelling(false)
         }
       }
       animFrameRef.current = requestAnimationFrame(step)
@@ -760,14 +706,10 @@ export function ControllerWindow() {
       .finally(() => { savingRef.current-- })
     if (next.collapsed && next.mode === 'island' && !reducedMotion()) {
       // Keep the cover centred as the window shrinks and moves to the edge.
-      const from = {
-        ...target,
-        x: Math.round(previous.x + (previous.width - target.width) / 2),
-        y: Math.round(previous.y + (previous.height - target.height) / 2)
-      }
+      const from = ballLayout(previous, notchSize(next).depth)
       layoutRef.current = from
       send(from)
-      animateTo(from, target, 310, easeOutCubic)
+      animateTo(from, target, 310, easeOutCubic, true)
     } else {
       layoutRef.current = target
       send(target)
@@ -778,9 +720,10 @@ export function ControllerWindow() {
     (event: React.PointerEvent<HTMLDivElement>) => {
       const drag = dragRef.current
       if (!drag || drag.pointerId !== event.pointerId) return
+      if (event.type === 'pointerup') onPointerMove(event)
       dragRef.current = null
       draggingRef.current = false
-      setDragging(false)
+      setDragMode(null)
       applyPull(0, 0, 0)
       if (frameRef.current) {
         cancelAnimationFrame(frameRef.current)
@@ -788,10 +731,6 @@ export function ControllerWindow() {
       }
       const pending = pendingRef.current
       pendingRef.current = null
-      if (pending) {
-        layoutRef.current = { ...pending }
-        send(pending)
-      }
       try {
         event.currentTarget.releasePointerCapture(event.pointerId)
       } catch {
@@ -801,24 +740,32 @@ export function ControllerWindow() {
         if (settingsRef.current.collapsed && event.type === 'pointerup') toggleCollapsed()
         return
       }
-      const current = layoutRef.current
       const metrics = screenMetrics()
       const activeSettings = settingsRef.current
-      let nextSettings = activeSettings
+      const previous = placementRef.current
+      if (event.type !== 'pointerup') {
+        layoutRef.current = computeLayout(activeSettings, previous, metrics)
+        send(layoutRef.current)
+        return
+      }
+      const current = pending ?? layoutRef.current
+      const width = capsuleWidth(current.width)
+      let nextSettings = { ...activeSettings, mode: drag.mode }
       let nextPlacement: Placement
       let snapped: boolean
-      const previous = placementRef.current
 
-      if (drag.mode === 'island' && activeSettings.collapsed) {
+      const asBall = drag.mode === 'island' && activeSettings.collapsed
+      if (asBall) {
         const { span } = notchSize(activeSettings, metrics)
-        nextPlacement = { ...previous, drop: nearestDock(current, metrics, span) }
-        snapped = true
+        const drop = placeBall(current, metrics, span)
+        nextPlacement = { ...previous, drop }
+        snapped = drop.edge !== 'free'
       } else if (drag.mode === 'island') {
         const result = snapIsland(
           current.x,
           current.y,
-          drag.capsuleW,
-          drag.capsuleH,
+          width,
+          capsuleHeight(current.height),
           metrics
         )
         nextPlacement = moveIsland(previous, {
@@ -826,18 +773,18 @@ export function ControllerWindow() {
         })
         snapped = result.snapped
       } else {
-        const result = snapTaskbar(current.x, drag.capsuleW, metrics)
+        const result = snapTaskbar(current.x, width, metrics)
         nextPlacement = result.snapped
           ? previous
           : normalizePlacement({ ...previous, taskbarX: result.x })
-        nextSettings = { ...activeSettings, taskbarSide: result.side }
+        nextSettings = { ...nextSettings, taskbarSide: result.side }
         snapped = result.snapped
       }
 
       const target = computeLayout(nextSettings, nextPlacement)
       setLocal(nextSettings, nextPlacement)
       const writes: Promise<unknown>[] = []
-      if (nextSettings.taskbarSide !== activeSettings.taskbarSide) {
+      if (nextSettings.mode !== activeSettings.mode || nextSettings.taskbarSide !== activeSettings.taskbarSide) {
         writes.push(storage.set(SETTINGS_KEY, nextSettings))
       }
       if (nextPlacement !== previous) writes.push(writePlacement(storage, nextPlacement))
@@ -848,23 +795,17 @@ export function ControllerWindow() {
           if (result.status === 'rejected') reportCaughtError('lyric-island.placement.save', result.reason)
         }
       })
-      // When switching between horizontal and vertical edges, rotate the
-      // footprint around the cover, not the window's upper left corner.
-      const from = {
-        ...target,
-        x: current.x + (current.width - target.width) / 2,
-        y: current.y + (current.height - target.height) / 2
-      }
-      const distance = Math.abs(target.x - from.x) + Math.abs(target.y - from.y)
+      const end = asBall ? ballLayout(target, width) : target
+      const distance = Math.abs(end.x - current.x) + Math.abs(end.y - current.y)
       if (distance < 0.5 || reducedMotion()) {
         layoutRef.current = { ...target }
         send(target)
         return
       }
       const duration = snapped ? clamp(180 + distance * 1.4, 220, 420) : 180
-      animateTo(from, target, duration, snapped && !activeSettings.collapsed ? easeOutBack : easeOutCubic)
+      animateTo(current, target, duration, snapped && !activeSettings.collapsed ? easeOutBack : easeOutCubic, asBall)
     },
-    [animateTo, applyPull, send, setLocal, storage, toggleCollapsed]
+    [animateTo, applyPull, onPointerMove, send, setLocal, storage, toggleCollapsed]
   )
 
   // Sync layout when the window is resized by the page (width/height/font changes).
@@ -897,7 +838,9 @@ export function ControllerWindow() {
 
   if (!settings) return null
 
-  const mode = settings.mode
+  const mode = dragMode ?? settings.mode
+  const metrics = screenMetrics()
+  const size = notchSize(settings, metrics)
   const mainSize = Math.round(settings.fontSize)
   const subSize = Math.max(11, Math.round(settings.fontSize * 0.72))
   const coverSize =
@@ -905,7 +848,8 @@ export function ControllerWindow() {
   const style = {
     '--li-main-size': `${mainSize}px`,
     '--li-sub-size': `${subSize}px`,
-    '--li-cover': `${coverSize}px`
+    '--li-cover': `${coverSize}px`,
+    '--li-ball-size': `${size.depth}px`
   } as React.CSSProperties
   const playing = status === 'playing'
   const busy = status === 'buffering' || status === 'loading'
@@ -919,12 +863,11 @@ export function ControllerWindow() {
     .join(' ')
   const mainDistance = mainOverflow.distance
   const subDistance = subOverflow.distance
-  const metrics = screenMetrics()
   const layout = computeLayout(settings, placement, metrics)
-  const size = notchSize(settings, metrics)
   const edge = mode === 'island'
     ? (compact && placement.drop ? placement.drop : nearestDock(layout, metrics, size.span)).edge
     : undefined
+  const round = compact && mode === 'island' && (dragging || travelling || edge === 'free')
   const x = toVisualX(layout.x)
   const y = toVisualY(layout.y)
   const gap = Math.min(x, y, metrics.width - x - capsuleWidth(layout.width),
@@ -937,7 +880,7 @@ export function ControllerWindow() {
   return (
     <div
       className={`li-root ${attached ? 'li-attached' : ''} ${dragging ? 'li-moving' : ''}`}
-      data-edge={edge}
+      data-edge={round ? undefined : edge}
       style={style}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -950,7 +893,7 @@ export function ControllerWindow() {
       {compact ? (
         <button
           type="button"
-          className={`li-compact ${mode === 'taskbar' ? 'li-artwork' : 'li-drop'}`}
+          className={`li-compact ${mode === 'taskbar' ? 'li-artwork' : 'li-drop'}${round ? ' li-ball' : ''}`}
           aria-label="展开歌词"
           aria-expanded={false}
           title={`${title ? title + ' · ' : ''}点击展开歌词，拖动调整位置`}

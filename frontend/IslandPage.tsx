@@ -312,7 +312,7 @@ export function LyricIslandPage() {
   }
 
   const anchor = placement.islandAnchor ?? (placement.islandX === undefined ? 'center' : undefined)
-  const activePreset = settings.mode === 'island' && ISLAND_PRESETS.find(({ id }) => {
+  const activePreset = settings.mode === 'island' && !(settings.collapsed && placement.drop) && ISLAND_PRESETS.find(({ id }) => {
     const preset = presetPlacement(id, settings.width, islandHeight(settings))
     return preset.islandAnchor === anchor && preset.islandY === (placement.islandY ?? toOuterY(EDGE_MARGIN))
   })?.id
@@ -336,7 +336,7 @@ export function LyricIslandPage() {
           : '已启用 · 正在显示'
   const windowMode = settings.mode === 'taskbar'
     ? settings.collapsed ? '任务栏封面' : '任务栏歌词'
-    : settings.collapsed ? '贴边水滴' : '灵动岛胶囊'
+    : settings.collapsed ? (placement.drop?.edge === 'free' ? '悬浮圆球' : '贴边水滴') : '灵动岛胶囊'
 
   return (
     <div className="li-page">
@@ -422,7 +422,7 @@ export function LyricIslandPage() {
           <div className="li-row-label">
             <div className="li-row-title">显示模式</div>
             <div className="li-row-hint">
-              灵动岛是毛玻璃圆角胶囊，可拖到屏幕任意位置并吸附边缘；任务栏模式会把胶囊嵌进 Windows 任务栏的空白区域。
+              把歌词或封面拖入底部任务栏，松手即可切换到任务栏模式。向上拖回桌面即可恢复灵动岛。
             </div>
           </div>
           <div className="li-seg" role="tablist" aria-label="显示模式">
@@ -446,7 +446,7 @@ export function LyricIslandPage() {
             <div className="li-row-title">收起歌词</div>
             <div className="li-row-hint">
               {settings.mode === 'island'
-                ? `水滴随胶囊宽度和字号缩放，当前为 ${size.span} × ${size.depth} px，封面直径 ${size.cover} px。`
+                ? `拖动时变为直径 ${size.depth} px 的圆球，靠近边缘松手后吸附为 ${size.span} × ${size.depth} px 的水滴。封面直径 ${size.cover} px。`
                 : '收起后只显示当前歌曲封面。'}
               {settings.clickThrough ? '已开启鼠标穿透，请在这里展开歌词。' : '单击即可展开歌词。'}
             </div>
@@ -469,7 +469,7 @@ export function LyricIslandPage() {
             <div className="li-row-label">
               <div className="li-row-title">吸附位置</div>
               <div className="li-row-hint">
-                选一个预置位置，或直接在桌面上拖动胶囊；松手会自动吸附最近的屏幕边缘。
+                选择预置位置，或直接拖动。离边缘 40 px 以内松手即可吸附，在屏幕中间松手可自由放置。
               </div>
             </div>
             <div className="li-grid" style={{ flex: 1, minWidth: 260 }}>

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  DEFAULT_SETTINGS, notchSize, capsuleHeight, capsuleWidth, computeLayout,
+  DEFAULT_SETTINGS, SNAP_THRESHOLD, ballLayout, placeBall, notchSize, capsuleHeight, capsuleWidth, computeLayout,
   dropLayout, moveIsland, nearestDock, normalizePlacement, normalizeSettings,
   toOuterX, toOuterY, toVisualX, toVisualY, windowHeight, windowWidth
 } from '../frontend/config.ts'
@@ -11,6 +11,48 @@ const screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040 
 const island = { ...DEFAULT_SETTINGS, mode: 'island' }
 const compact = { ...island, collapsed: true }
 const size = notchSize(compact, screen)
+
+test('detaching from any edge shrinks the window around the same cover centre', () => {
+  for (const edge of ['top', 'bottom', 'left', 'right']) {
+    const dock = dropLayout({ edge, fraction: 0.3 }, screen, size)
+    const ball = ballLayout(dock, size.depth)
+    assert.equal(capsuleWidth(ball.width), size.depth)
+    assert.equal(capsuleHeight(ball.height), size.depth)
+    assert.equal(ball.x + ball.width / 2, dock.x + dock.width / 2)
+    assert.equal(ball.y + ball.height / 2, dock.y + dock.height / 2)
+  }
+})
+
+test('a ball snaps only within the threshold measured from its visible rim', () => {
+  for (const gap of [0, SNAP_THRESHOLD, SNAP_THRESHOLD + 1]) {
+    for (const [edge, x, y] of [
+      ['top', 500, gap], ['bottom', 500, screen.availHeight - size.depth - gap],
+      ['left', gap, 300], ['right', screen.width - size.depth - gap, 300]
+    ]) {
+      const ball = { x: toOuterX(x), y: toOuterY(y), width: windowWidth(size.depth), height: windowHeight(size.depth) }
+      const drop = placeBall(ball, screen, size.span)
+      assert.equal(drop.edge, gap <= SNAP_THRESHOLD ? edge : 'free')
+      const saved = normalizePlacement({ drop })
+      const next = computeLayout(compact, saved, screen)
+      if (drop.edge === 'free') assert.deepEqual(next, ball)
+      else if (edge === 'top' || edge === 'bottom') assert.equal(next.x + next.width / 2, ball.x + ball.width / 2)
+      else assert.equal(next.y + next.height / 2, ball.y + ball.height / 2)
+    }
+  }
+})
+
+test('a free ball keeps its relative position independently of expanded and taskbar layouts', () => {
+  const original = { islandX: 451, islandY: 220, taskbarX: 342 }
+  const saved = normalizePlacement({ ...original, drop: { edge: 'free', x: 0.5, y: 0.5 } })
+  assert.deepEqual(computeLayout(island, saved, screen), computeLayout(island, original, screen))
+  assert.equal(saved.taskbarX, 342)
+  const metrics = { width: 1280, height: 720, availWidth: 1280, availHeight: 680 }
+  const ball = computeLayout({ ...compact, width: 500, fontSize: 20 }, saved, metrics)
+  assert.equal(toVisualX(ball.x) + capsuleWidth(ball.width) / 2, 640)
+  assert.equal(toVisualY(ball.y) + capsuleHeight(ball.height) / 2, 340)
+  assert.deepEqual(normalizePlacement({ drop: { edge: 'free', x: NaN, y: 0.5 } }), {})
+  assert.equal(moveIsland(saved, { islandAnchor: 'right' }).drop, undefined)
+})
 
 test('default notch matches the expanded capsule height and leaves a glass rim', () => {
   const full = computeLayout(island, {}, screen)

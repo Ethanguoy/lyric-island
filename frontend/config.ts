@@ -21,7 +21,14 @@ export interface Placement {
   islandY?: number
   islandAnchor?: IslandAnchor
   taskbarX?: number
-  drop?: DropDock
+  drop?: DropDock | FreeDrop
+}
+
+/** Normalized position within the travel available to the floating cover. */
+export interface FreeDrop {
+  edge: 'free'
+  x: number
+  y: number
 }
 
 export interface DropDock {
@@ -204,8 +211,10 @@ export function normalizePlacement(raw: unknown): Placement {
   if (value.islandAnchor === 'left' || value.islandAnchor === 'center' || value.islandAnchor === 'right') {
     placement.islandAnchor = value.islandAnchor
   }
-  const drop = value.drop as Partial<DropDock> | undefined
-  if (
+  const drop = value.drop as Placement['drop']
+  if (drop?.edge === 'free' && Number.isFinite(drop.x) && Number.isFinite(drop.y)) {
+    placement.drop = { edge: 'free', x: clamp(drop.x, 0, 1), y: clamp(drop.y, 0, 1) }
+  } else if (
     drop && (drop.edge === 'left' || drop.edge === 'right' || drop.edge === 'top' || drop.edge === 'bottom') &&
     typeof drop.fraction === 'number' && Number.isFinite(drop.fraction)
   ) {
@@ -340,11 +349,14 @@ export function taskbarCapsuleHeight(metrics: ScreenMetrics): number {
   return Math.round(clamp(taskbarHeight(metrics) - 8, 32, 44))
 }
 
-/** Is the top edge of the given outer rect inside the Windows taskbar band? */
-export function isOverTaskbar(y: number, height: number, metrics: ScreenMetrics): boolean {
-  const band = taskbarHeight(metrics)
-  const bandTop = metrics.height - band
-  return y + FRAME_Y + height - WINDOW_PAD > bandTop
+/** Use the pointer, not the clamped window, to distinguish docking above the bar
+ * from dropping into it. A little hysteresis prevents flicker on the boundary. */
+export function dragModeAt(current: IslandMode, screenY: number, metrics: ScreenMetrics): IslandMode {
+  const bandTop = metrics.height - taskbarHeight(metrics)
+  if (current === 'taskbar') return screenY < bandTop - 10 ? 'island' : 'taskbar'
+  // Auto-hidden taskbars can reserve no desktop space. Keep bottom docking available.
+  const entry = metrics.height - metrics.availHeight < 6 ? metrics.height - 6 : bandTop
+  return screenY >= entry ? 'taskbar' : 'island'
 }
 
 export interface IslandDragBounds {
@@ -365,17 +377,6 @@ export function islandDragBounds(
     maxX: toOuterX(Math.max(0, metrics.width - capsuleW)),
     minY: toOuterY(0),
     maxY: toOuterY(Math.max(0, metrics.availHeight - capsuleH))
-  }
-}
-
-/** Outer-window coordinates allowed while dragging in taskbar mode. */
-export function taskbarDragBounds(
-  capsuleW: number,
-  metrics: ScreenMetrics
-): { minX: number; maxX: number } {
-  return {
-    minX: toOuterX(0),
-    maxX: toOuterX(Math.max(0, metrics.width - capsuleW))
   }
 }
 
@@ -405,7 +406,38 @@ export function nearestDock(layout: Layout, metrics: ScreenMetrics, span: number
   return { edge, fraction: clamp((centre - span / 2) / Math.max(1, travel), 0, 1) }
 }
 
-export function dropLayout(dock: DropDock, metrics: ScreenMetrics, size: ReturnType<typeof notchSize>): Layout {
+/** Change only the window footprint, preserving the cover centre on either axis. */
+export function ballLayout(layout: Layout, diameter: number): Layout {
+  const width = windowWidth(diameter)
+  const height = windowHeight(diameter)
+  return {
+    x: Math.round(layout.x + (layout.width - width) / 2),
+    y: Math.round(layout.y + (layout.height - height) / 2),
+    width,
+    height
+  }
+}
+
+export function placeBall(ball: Layout, metrics: ScreenMetrics, span: number): DropDock | FreeDrop {
+  const x = toVisualX(ball.x)
+  const y = toVisualY(ball.y)
+  const maxX = metrics.width - capsuleWidth(ball.width)
+  const maxY = metrics.availHeight - capsuleHeight(ball.height)
+  if (Math.min(x, y, maxX - x, maxY - y) <= SNAP_THRESHOLD) {
+    return nearestDock(ball, metrics, span)
+  }
+  return { edge: 'free', x: x / maxX, y: y / maxY }
+}
+
+export function dropLayout(dock: DropDock | FreeDrop, metrics: ScreenMetrics, size: ReturnType<typeof notchSize>): Layout {
+  if (dock.edge === 'free') {
+    return {
+      x: toOuterX(dock.x * (metrics.width - size.depth)),
+      y: toOuterY(dock.y * (metrics.availHeight - size.depth)),
+      width: windowWidth(size.depth),
+      height: windowHeight(size.depth)
+    }
+  }
   const { edge, fraction } = dock
   const vertical = edge === 'left' || edge === 'right'
   const width = vertical ? size.depth : size.span
@@ -415,6 +447,30 @@ export function dropLayout(dock: DropDock, metrics: ScreenMetrics, size: ReturnT
   return {
     x: toOuterX(edge === 'left' ? 0 : edge === 'right' ? maxX : fraction * maxX),
     y: toOuterY(edge === 'top' ? 0 : edge === 'bottom' ? maxY : fraction * maxY),
+    width: windowWidth(width),
+    height: windowHeight(height)
+  }
+}
+
+/** Compute every preview from the initial grab. Crossing the boundary multiple
+ * times must never accumulate offsets from resizing the window. */
+export function dragLayout(
+  start: Layout, dx: number, dy: number, mode: IslandMode,
+  settings: IslandSettings, metrics: ScreenMetrics
+): Layout {
+  const taskbar = mode === 'taskbar'
+  const height = taskbar ? taskbarCapsuleHeight(metrics)
+    : settings.collapsed ? notchSize(settings, metrics).depth : islandHeight(settings)
+  const width = settings.collapsed ? height : capsuleWidth(start.width)
+  const x = start.x + dx + (start.width - windowWidth(width)) / 2
+  if (taskbar) {
+    return computeLayout({ ...settings, mode, taskbarSide: 'custom' }, { taskbarX: x }, metrics)
+  }
+  const y = start.y + dy + (start.height - windowHeight(height)) / 2
+  const bounds = islandDragBounds(width, height, metrics)
+  return {
+    x: Math.round(clamp(x, bounds.minX, bounds.maxX)),
+    y: Math.round(clamp(y, bounds.minY, bounds.maxY)),
     width: windowWidth(width),
     height: windowHeight(height)
   }
