@@ -223,14 +223,13 @@ interface Bucket {
   time: number
   lines: number[]
   entries: number[]
-  consumed: number
 }
 
 /**
  * Pair translation/romanization lines to lyric lines. Exact-timestamp buckets are
  * matched first, then leftovers are paired by nearest start time within `tolerance`.
- * A simple sorted-merge pass replaces the host's heap implementation; entries and
- * lines are already ordered by timestamp, so the result matches the common cases.
+ * Keep original indices when scanning the sorted buckets so that duplicate
+ * timestamps and out-of-order translations retain their source ordering.
  */
 export function matchAuxiliary(
   startTimes: number[],
@@ -243,7 +242,7 @@ export function matchAuxiliary(
   const group = (time: number) => {
     let bucket = groups.get(time)
     if (!bucket) {
-      bucket = { time, lines: [], entries: [], consumed: 0 }
+      bucket = { time, lines: [], entries: [] }
       groups.set(time, bucket)
     }
     return bucket
@@ -255,28 +254,31 @@ export function matchAuxiliary(
     if (Number.isFinite(entry.start)) group(entry.start).entries.push(index)
   })
   const buckets = [...groups.values()].sort((a, b) => a.time - b.time)
-  const pendingLines: { bucket: Bucket; index: number }[] = []
-  const pendingEntries: { bucket: Bucket; index: number }[] = []
+  const pendingLines: number[] = []
+  const pendingEntries: number[] = []
   for (const bucket of buckets) {
     const shared = Math.min(bucket.lines.length, bucket.entries.length)
     for (let i = 0; i < shared; i++) {
       matched[bucket.lines[i]] = entries[bucket.entries[i]].text
     }
-    bucket.consumed = shared
-    for (let i = shared; i < bucket.lines.length; i++) pendingLines.push({ bucket, index: i })
-    for (let i = shared; i < bucket.entries.length; i++) pendingEntries.push({ bucket, index: i })
+    for (let i = shared; i < bucket.lines.length; i++) pendingLines.push(bucket.lines[i])
+    for (let i = shared; i < bucket.entries.length; i++) pendingEntries.push(bucket.entries[i])
   }
   if (!pendingLines.length || !pendingEntries.length) return matched
   // Greedy nearest-neighbour pairing between leftover lines and entries.
   const usedEntries = new Set<number>()
   const candidates: { line: number; entry: number; distance: number }[] = []
+  let first = 0
   for (const line of pendingLines) {
-    const lineTime = startTimes[line.index]
-    for (const entry of pendingEntries) {
-      const distance = Math.abs(entries[entry.index].start - lineTime)
-      if (distance <= tolerance) {
-        candidates.push({ line: line.index, entry: entry.index, distance })
-      }
+    const lineTime = startTimes[line]
+    while (first < pendingEntries.length && entries[pendingEntries[first]].start < lineTime - tolerance) {
+      first++
+    }
+    for (let i = first; i < pendingEntries.length; i++) {
+      const entry = pendingEntries[i]
+      const delta = entries[entry].start - lineTime
+      if (delta > tolerance) break
+      candidates.push({ line, entry, distance: Math.abs(delta) })
     }
   }
   candidates.sort((a, b) => a.distance - b.distance || a.line - b.line || a.entry - b.entry)
@@ -317,14 +319,21 @@ export function parseLyrics(value: NativeLyrics, duration: number, cue?: Cue): L
       throw new Error('歌词时间轴无效。')
     if (line.words.some((word) => !Number.isFinite(word.startTime) || word.startTime < 0))
       throw new Error('歌词逐词时间轴无效。')
-    const lineEnd = Math.max(end, ...line.words.map((word) => word.startTime))
+    // The LRC parser uses a far-future sentinel for the last line.
+    const limit = value.source === 'local' && cue ? cue.endMs : duration
+    const lineEnd = Math.max(
+      value.format === 'lrc' && limit > line.startTime ? Math.min(limit, end) : end,
+      ...line.words.map((word) => word.startTime)
+    )
     return {
       ...line,
       endTime: lineEnd,
       words: line.words.map((word, wordIndex) => {
         const nextStart = line.words[wordIndex + 1]?.startTime
         const wordEnd =
-          Number.isFinite(word.endTime) && word.endTime > word.startTime ? word.endTime : lineEnd
+          Number.isFinite(word.endTime) && word.endTime > word.startTime
+            ? Math.min(word.endTime, lineEnd)
+            : lineEnd
         const endTime =
           Number.isFinite(nextStart) && nextStart >= word.startTime && wordEnd > nextStart
             ? nextStart
@@ -387,8 +396,8 @@ function clamp01(value: number): number {
 }
 
 export function wordScanProgress(line: LyricLine, positionMs: number): number | null {
-  const text = line.words.map((word) => word.word).join('')
-  if (!line.words.length || !text.length) return null
+  const length = line.words.reduce((sum, word) => sum + word.word.length, 0)
+  if (!length) return null
   let scannedTextLength = 0
   let textOffset = 0
   let hasUsableWord = false
@@ -416,6 +425,6 @@ export function wordScanProgress(line: LyricLine, positionMs: number): number | 
     textOffset += wordLength
   }
   if (!hasUsableWord) return null
-  if (positionMs >= lastUsableWordEnd) scannedTextLength = text.length
-  return clamp01(scannedTextLength / Math.max(1, text.length))
+  if (positionMs >= lastUsableWordEnd) return 1
+  return clamp01(scannedTextLength / length)
 }

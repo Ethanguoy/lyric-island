@@ -5,15 +5,17 @@
  * `app/src/features/lyrics/load-lyrics.ts`, Copyright Miaoyww 2026, licensed
  * under GPL-3.0-or-later (see NOTICE.md).
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { reportCaughtError, usePlayer } from '@nonsplayer/plugin-sdk'
 import type { CoverInput } from '@nonsplayer/plugin-sdk'
 import {
   EmptyLyricsError,
+  lineIndexAt,
   offsetLyrics,
   parseLyrics,
+  wordScanProgress,
   type Cue,
   type LyricCorrection,
   type LyricLine,
@@ -69,6 +71,7 @@ const DEFAULT_SOURCES: LyricSources = { localSource: 'online', amll: true, qq: t
 export interface NowPlaying {
   player: ReturnType<typeof usePlayer>
   track: RichTrack | null
+  snapshotPending: boolean
 }
 
 /**
@@ -82,44 +85,55 @@ export function useNowPlaying(): NowPlaying {
   const signature = basic
     ? JSON.stringify([basic.title, basic.artist, basic.album, basic.durationMs, basic.cover])
     : ''
-  const [track, setTrack] = useState<RichTrack | null>(null)
+  const [snapshot, setSnapshot] = useState<{ signature: string; track: RichTrack | null } | null>(null)
 
   useEffect(() => {
     if (!basic) {
-      setTrack(null)
+      setSnapshot(null)
       return
     }
     let disposed = false
-    invoke<PlayerBootstrap>('player_snapshot')
-      .then((bootstrap) => {
+    let retry: number | undefined
+    const load = async (attempt: number) => {
+      try {
+        const bootstrap = await invoke<PlayerBootstrap>('player_snapshot')
         if (disposed) return
         const index = bootstrap?.state?.index
         const queue = bootstrap?.queue?.queue
         const raw =
           typeof index === 'number' && Array.isArray(queue) ? queue[index] : undefined
         const next = toRichTrack(raw)
-        if (!next) {
-          setTrack(null)
-          return
-        }
-        // Guard against an outdated snapshot arriving after a fast track change.
-        const matches =
+        // The queue can briefly lag behind the SDK's track during a skip.
+        if (
+          next &&
           next.title === basic.title &&
           next.artist === basic.artist &&
           next.album === basic.album
-        setTrack(matches ? next : null)
-      })
-      .catch((cause) => {
+        ) {
+          setSnapshot({ signature, track: next })
+          return
+        }
+        if (attempt < 2) {
+          retry = window.setTimeout(() => void load(attempt + 1), 150 * (attempt + 1))
+          return
+        }
+      } catch (cause) {
+        if (disposed) return
         reportCaughtError('lyric-island.playerSnapshot', cause)
-        if (!disposed) setTrack(null)
-      })
+      }
+      setSnapshot({ signature, track: null })
+    }
+    void load(0)
     return () => {
       disposed = true
+      window.clearTimeout(retry)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature])
 
-  return { player, track }
+  const snapshotPending = !!basic && snapshot?.signature !== signature
+  const track = basic && !snapshotPending ? snapshot?.track ?? null : null
+  return { player, track, snapshotPending }
 }
 
 async function fetchLyrics(
@@ -194,20 +208,19 @@ export interface LyricsResult {
   offsetMs: number
 }
 
-/**
- * Loads lyrics for the current track with the same source selection and correction
- * semantics as the built-in desktop lyrics, then applies global + per-track offsets.
- */
+const EMPTY_LINES: LyricLine[] = []
+
+/** Apply source selection and global + per-track offsets to the current track only. */
 export function useLyrics(track: RichTrack | null): LyricsResult {
   const [sources, setSources] = useState<LyricSources>(DEFAULT_SOURCES)
   const [sourcesReady, setSourcesReady] = useState(false)
   const [globalOffset, setGlobalOffset] = useState(0)
   const [correctionOffset, setCorrectionOffset] = useState(0)
-  const [rawLines, setRawLines] = useState<LyricLine[]>([])
+  const [rawLines, setRawLines] = useState<LyricLine[]>(EMPTY_LINES)
+  const [loadedKey, setLoadedKey] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
-  const keyRef = useRef('')
 
   useEffect(() => {
     let disposed = false
@@ -250,10 +263,6 @@ export function useLyrics(track: RichTrack | null): LyricsResult {
   }, [])
 
   useEffect(() => {
-    keyRef.current = track?.key ?? ''
-  }, [track?.key])
-
-  useEffect(() => {
     const key = track?.key ?? ''
     if (!key) return
     let disposed = false
@@ -277,7 +286,8 @@ export function useLyrics(track: RichTrack | null): LyricsResult {
 
   useEffect(() => {
     if (!track) {
-      setRawLines([])
+      setLoadedKey('')
+      setRawLines(EMPTY_LINES)
       setLoading(false)
       setError('')
       setCorrectionOffset(0)
@@ -330,17 +340,26 @@ export function useLyrics(track: RichTrack | null): LyricsResult {
         }
       })
       .finally(() => {
-        if (!disposed) setLoading(false)
+        if (!disposed) {
+          setLoadedKey(key)
+          setLoading(false)
+        }
       })
     return () => {
       disposed = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track?.key, track?.durationMs, track?.source?.kind, track?.source?.cue?.startMs, sourcesReady, revision, sources])
+  }, [
+    track?.key, track?.durationMs, track?.source?.kind, track?.source?.cue?.startMs,
+    track?.source?.cue?.endMs, sourcesReady, revision, sources
+  ])
 
   const offsetMs = globalOffset + correctionOffset
   const lines = useMemo(() => offsetLyrics(rawLines, offsetMs), [rawLines, offsetMs])
 
+  if (!track || track.key !== loadedKey) {
+    return { lines: EMPTY_LINES, loading: !!track, error: '', empty: !track, offsetMs: globalOffset }
+  }
   return {
     lines,
     loading,
@@ -350,23 +369,44 @@ export function useLyrics(track: RichTrack | null): LyricsResult {
   }
 }
 
-/** Extrapolates the 250ms progress tick to per-frame smoothness while playing. */
-export function useSmoothPosition(positionMs: number, status: string, durationMs: number): number {
-  const [position, setPosition] = useState(positionMs)
-  const base = useRef({ positionMs, status, at: performance.now() })
-  useEffect(() => {
-    base.current = { positionMs, status, at: performance.now() }
-    setPosition(positionMs)
-    if (status !== 'playing') return
+/** Advance the highlight between SDK ticks without rendering the window every frame. */
+export function useLyricTimeline(lines: LyricLine[], player: NowPlaying['player'], compact: boolean) {
+  const { positionMs, status, durationMs } = player
+  const textRef = useRef<HTMLDivElement>(null)
+  const [activeIndex, setActiveIndex] = useState(-1)
+
+  useLayoutEffect(() => {
+    const started = performance.now()
+    let index = lineIndexAt(lines, positionMs)
+    setActiveIndex(index)
+    const element = textRef.current
+    if (compact || !element || !lines.length) return
     let frame = 0
+    let timer: number | undefined
     const tick = () => {
-      const elapsed = performance.now() - base.current.at
-      const raw = base.current.positionMs + elapsed
-      setPosition(durationMs > 0 ? Math.min(durationMs, raw) : raw)
-      frame = requestAnimationFrame(tick)
+      const raw = positionMs + (status === 'playing' ? performance.now() - started : 0)
+      const position = durationMs > 0 ? Math.min(durationMs, raw) : raw
+      if (lines[index + 1]?.startTime <= position) {
+        index = lineIndexAt(lines, position)
+        setActiveIndex(index)
+      }
+      const line = lines[index]
+      const scanning = line && position < line.endTime
+      if (line) {
+        const progress = scanning ? wordScanProgress(line, position) ?? 1 : 1
+        element.style.setProperty('--li-unplayed', `${((1 - progress) * 100).toFixed(2)}%`)
+      }
+      if (status !== 'playing' || (durationMs > 0 && position >= durationMs)) return
+      if (scanning) frame = requestAnimationFrame(tick)
+      else if (lines[index + 1]) {
+        timer = window.setTimeout(tick, Math.ceil(lines[index + 1].startTime - position))
+      }
     }
-    frame = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(frame)
-  }, [positionMs, status, durationMs])
-  return position
+    tick()
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
+  }, [lines, positionMs, status, durationMs, compact])
+  return { activeIndex, textRef }
 }

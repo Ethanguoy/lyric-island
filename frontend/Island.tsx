@@ -18,20 +18,21 @@ import {
   RUNTIME_KEY,
   SNAP_THRESHOLD,
   SETTINGS_KEY,
+  capsuleHeight,
   capsuleWidth,
   clamp,
   computeLayout,
   errorMessage,
   islandDragBounds,
-  islandHeight,
+  moveIsland,
+  nearestDock,
+  notchSize,
   normalizePlacement,
-  normalizeSettings,
   readPlacement,
   readSettings,
   screenMetrics,
   snapIsland,
   snapTaskbar,
-  taskbarCapsuleHeight,
   taskbarDragBounds,
   toOuterX,
   toOuterY,
@@ -44,9 +45,8 @@ import {
   type Placement,
   type RuntimeInfo
 } from './config'
-import { lineIndexAt, wordScanProgress, type LyricLine } from './lyrics'
-import { useLyrics, useNowPlaying, useSmoothPosition } from './useLyrics'
-import { useTaskbarGuard } from './guard'
+import { useLyrics, useLyricTimeline, useNowPlaying } from './useLyrics'
+import { COMPACT_CSS, Droplet } from './Droplet'
 import { WINDOW_ID, updateController } from './window'
 
 const CSS = `
@@ -198,6 +198,7 @@ const CSS = `
 .li-main .li-scan {
   position: absolute;
   inset: 0;
+  clip-path: inset(0 var(--li-unplayed, 100%) 0 0);
   color: #fff;
   text-shadow: 0 0 14px rgba(255,255,255,.30);
   will-change: clip-path;
@@ -289,7 +290,12 @@ const CSS = `
   .li-track.li-marquee { animation: none; }
   .li-capsule { transition: none; }
 }
+${COMPACT_CSS}
 `
+
+function reducedMotion() {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+}
 
 const NOTE_ICON = (
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -397,12 +403,11 @@ function marqueeClass(distance: number): string {
 export function ControllerWindow() {
   const storage = usePluginStorage()
   const windows = usePluginWindows()
-  const { player, track: richTrack } = useNowPlaying()
+  const { player, track, snapshotPending } = useNowPlaying()
   const [settings, setSettings] = useState<IslandSettings | null>(null)
   const [placement, setPlacement] = useState<Placement>({})
   const [dragging, setDragging] = useState(false)
   const capsuleRef = useRef<HTMLDivElement | null>(null)
-  useTaskbarGuard(settings?.mode === 'taskbar')
 
   const settingsRef = useRef<IslandSettings>(DEFAULT_SETTINGS)
   const placementRef = useRef<Placement>({})
@@ -411,6 +416,7 @@ export function ControllerWindow() {
   const animatingRef = useRef(false)
   const animFrameRef = useRef(0)
   const lastSigRef = useRef('')
+  const savingRef = useRef(0)
   const dragRef = useRef<DragState | null>(null)
   const pendingRef = useRef<Layout | null>(null)
   const frameRef = useRef(0)
@@ -432,19 +438,23 @@ export function ControllerWindow() {
     let disposed = false
     let busy = false
     const sync = async () => {
-      if (disposed || busy || draggingRef.current || animatingRef.current) return
+      if (disposed || busy || draggingRef.current || animatingRef.current || savingRef.current) return
       busy = true
+      const previousSig = lastSigRef.current
       try {
         const [nextSettings, nextPlacement] = await Promise.all([
           readSettings(storage),
           readPlacement(storage)
         ])
-        if (disposed) return
+        if (
+          disposed || draggingRef.current || animatingRef.current || savingRef.current ||
+          previousSig !== lastSigRef.current
+        ) return
         const sig = sigOf(nextSettings, nextPlacement)
         if (sig === lastSigRef.current) return
         setLocal(nextSettings, nextPlacement)
         const layout = await updateController(windowsRef.current, nextSettings, nextPlacement)
-        layoutRef.current = layout
+        if (!disposed && !draggingRef.current && sig === lastSigRef.current) layoutRef.current = layout
       } catch (cause) {
         reportCaughtError('lyric-island.controller.sync', cause)
       } finally {
@@ -467,30 +477,23 @@ export function ControllerWindow() {
     []
   )
 
-  const track = richTrack
-  const showCover = settings?.showCover ?? DEFAULT_SETTINGS.showCover
-  const coverSource = useCoverSource(track?.cover, !!track && showCover)
-  const lyrics = useLyrics(track)
+  const compact = settings?.collapsed ?? false
+  const showCover = compact || settings?.showCover
+  const cover = track?.cover || player.track?.cover
+  const coverSource = useCoverSource(cover, !!cover && !!showCover, 'small')
+  const [failedCover, setFailedCover] = useState<string>()
+  const lyrics = useLyrics(settings ? track : null)
   const status = player.status
-  const position = useSmoothPosition(player.positionMs, status, player.durationMs)
-
-  const activeIndex = useMemo(
-    () => (lyrics.lines.length ? lineIndexAt(lyrics.lines, position) : -1),
-    [lyrics.lines, position]
+  const { activeIndex, textRef } = useLyricTimeline(lyrics.lines, player, compact)
+  const activeLine = lyrics.lines[activeIndex]
+  const activeText = useMemo(
+    () => activeLine?.words.map((word) => word.word).join('').trim() ?? '',
+    [activeLine]
   )
-  const activeLine: LyricLine | undefined = activeIndex >= 0 ? lyrics.lines[activeIndex] : undefined
-  const activeText = activeLine ? activeLine.words.map((word) => word.word).join('').trim() : ''
   const translation = activeLine?.translatedLyric?.trim() ?? ''
-  const scan = useMemo(() => {
-    if (!activeLine) return null
-    if (position >= activeLine.endTime) return 1
-    const value = wordScanProgress(activeLine, position)
-    return value === null ? (position >= activeLine.startTime ? 1 : 0) : value
-  }, [activeLine, position])
 
   const title = track?.title || player.track?.title || ''
   const artist = track?.artist || player.track?.artist || ''
-  const snapshotPending = !!player.track && !track
   const noTrack = !player.track && !track
   const waiting = snapshotPending || lyrics.loading
   const hasLyric = !!activeText
@@ -509,14 +512,13 @@ export function ControllerWindow() {
       ? '正在加载歌词…'
       : noTrack
         ? '在 NonsPlayer 中播放歌曲后显示同步歌词'
-        : lyrics.error || '暂无歌词'
-  const showScan = hasLyric && scan !== null
-  const clip = showScan
-    ? `inset(0 ${Math.round((100 - (scan ?? 0) * 100) * 100) / 100}% 0 0)`
-    : undefined
+        : lyrics.lines.length
+          ? artist
+          : lyrics.error || '暂无歌词'
 
   // Long lines scroll horizontally instead of being truncated with an ellipsis.
   const mainOverflow = useOverflow([
+    compact,
     mainText,
     settings?.width,
     settings?.mode,
@@ -524,6 +526,7 @@ export function ControllerWindow() {
     settings?.fontSize
   ])
   const subOverflow = useOverflow([
+    compact,
     subText,
     settings?.width,
     settings?.mode,
@@ -541,30 +544,35 @@ export function ControllerWindow() {
     activeIndex,
     text: hasLyric ? activeText : '',
     translation,
-    positionMs: Math.round(position),
+    positionMs: Math.round(player.positionMs),
     status,
     offsetMs: lyrics.offsetMs,
     mode: settings?.mode ?? '',
     loading: waiting,
     error: track ? lyrics.error : '',
     bounds: null,
-    updatedAt: Date.now()
+    updatedAt: 0
   }
   runtimeRef.current = runtime
   useEffect(() => {
+    let lastPublished = ''
+    let publishing = false
     const flush = () => {
       const current = runtimeRef.current
-      if (!current || !lastSigRef.current) return
+      if (!current || !lastSigRef.current || publishing) return
       const mode = current.mode
       if (!mode) return
       const value: RuntimeInfo = {
         ...current,
-        bounds: { ...layoutRef.current },
-        updatedAt: Date.now()
+        bounds: { ...layoutRef.current }
       }
-      void storage.set(RUNTIME_KEY, value).catch((cause) => {
-        reportCaughtError('lyric-island.runtime', cause)
-      })
+      const signature = JSON.stringify(value)
+      if (signature === lastPublished) return
+      publishing = true
+      void storage.set(RUNTIME_KEY, { ...value, updatedAt: Date.now() })
+        .then(() => { lastPublished = signature })
+        .catch((cause) => reportCaughtError('lyric-island.runtime', cause))
+        .finally(() => { publishing = false })
     }
     const timer = window.setInterval(flush, 900)
     return () => window.clearInterval(timer)
@@ -599,16 +607,14 @@ export function ControllerWindow() {
   }, [])
 
   const onPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || settingsRef.current.clickThrough) return
+    if (event.button !== 0 || draggingRef.current || settingsRef.current.clickThrough) return
     const target = event.target as HTMLElement | null
     if (target && target.closest('.li-ctl')) return
     if (animatingRef.current) return
     const active = settingsRef.current
     const layout = layoutRef.current
-    const metrics = screenMetrics()
-    const capW = capsuleWidth(active.width)
-    const capH =
-      active.mode === 'taskbar' ? taskbarCapsuleHeight(metrics) : islandHeight(active)
+    const capW = capsuleWidth(layout.width)
+    const capH = capsuleHeight(layout.height)
     dragRef.current = {
       pointerId: event.pointerId,
       startScreenX: event.screenX,
@@ -720,7 +726,7 @@ export function ControllerWindow() {
       animatingRef.current = true
       const started = performance.now()
       const step = (now: number) => {
-        const t = Math.min(1, (now - started) / duration)
+        const t = clamp((now - started) / duration, 0, 1)
         const eased = easing(t)
         const bounds: Layout = {
           x: Math.round(from.x + (to.x - from.x) * eased),
@@ -735,19 +741,38 @@ export function ControllerWindow() {
         } else {
           animFrameRef.current = 0
           animatingRef.current = false
-          layoutRef.current = { ...to }
-          send(to)
-          void updateController(windowsRef.current, settingsRef.current, placementRef.current)
-            .then((layout) => {
-              if (!draggingRef.current) layoutRef.current = layout
-            })
-            .catch(() => undefined)
         }
       }
       animFrameRef.current = requestAnimationFrame(step)
     },
     [send]
   )
+
+  const toggleCollapsed = useCallback(() => {
+    if (draggingRef.current || animatingRef.current) return
+    const next = { ...settingsRef.current, collapsed: !settingsRef.current.collapsed }
+    const previous = layoutRef.current
+    const target = computeLayout(next, placementRef.current)
+    setLocal(next, placementRef.current)
+    savingRef.current++
+    void storage.set(SETTINGS_KEY, next)
+      .catch((cause) => reportCaughtError('lyric-island.collapse', cause))
+      .finally(() => { savingRef.current-- })
+    if (next.collapsed && next.mode === 'island' && !reducedMotion()) {
+      // Keep the cover centred as the window shrinks and moves to the edge.
+      const from = {
+        ...target,
+        x: Math.round(previous.x + (previous.width - target.width) / 2),
+        y: Math.round(previous.y + (previous.height - target.height) / 2)
+      }
+      layoutRef.current = from
+      send(from)
+      animateTo(from, target, 310, easeOutCubic)
+    } else {
+      layoutRef.current = target
+      send(target)
+    }
+  }, [animateTo, send, setLocal, storage])
 
   const finishDrag = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
@@ -773,7 +798,7 @@ export function ControllerWindow() {
         // Ignore capture release failures.
       }
       if (!drag.moved) {
-        pendingRef.current = null
+        if (settingsRef.current.collapsed && event.type === 'pointerup') toggleCollapsed()
         return
       }
       const current = layoutRef.current
@@ -781,11 +806,14 @@ export function ControllerWindow() {
       const activeSettings = settingsRef.current
       let nextSettings = activeSettings
       let nextPlacement: Placement
-      let target: Layout
-      let snapped = false
-      let duration = 320
+      let snapped: boolean
+      const previous = placementRef.current
 
-      if (drag.mode === 'island') {
+      if (drag.mode === 'island' && activeSettings.collapsed) {
+        const { span } = notchSize(activeSettings, metrics)
+        nextPlacement = { ...previous, drop: nearestDock(current, metrics, span) }
+        snapped = true
+      } else if (drag.mode === 'island') {
         const result = snapIsland(
           current.x,
           current.y,
@@ -793,54 +821,50 @@ export function ControllerWindow() {
           drag.capsuleH,
           metrics
         )
-        if (result.anchor === 'left' || result.anchor === 'right' || result.anchor === 'center') {
-          nextPlacement = { islandAnchor: result.anchor, islandY: result.y }
-        } else {
-          nextPlacement = { islandX: result.x, islandY: result.y }
-        }
-        target = computeLayout(nextSettings, nextPlacement)
+        nextPlacement = moveIsland(previous, {
+          islandAnchor: result.anchor, islandX: result.x, islandY: result.y
+        })
         snapped = result.snapped
       } else {
         const result = snapTaskbar(current.x, drag.capsuleW, metrics)
-        const leftX = 12
-        const rightX = metrics.width - drag.capsuleW - 12
-        const centerX = Math.round((metrics.width - drag.capsuleW) / 2)
-        let side = result.side
-        if (side === 'custom') {
-          const vx = toVisualX(current.x)
-          if (Math.abs(vx - centerX) <= 40) side = 'center'
-          else if (Math.abs(vx - leftX) <= 36) side = 'left'
-          else if (Math.abs(vx - rightX) <= 36) side = 'right'
-        }
-        nextPlacement = side === 'custom' ? { taskbarX: current.x } : {}
-        nextSettings = { ...activeSettings, taskbarSide: side }
-        if (nextSettings.taskbarSide !== activeSettings.taskbarSide) {
-          const merged = normalizeSettings(nextSettings)
-          nextSettings = merged
-          void storage
-            .set(SETTINGS_KEY, merged)
-            .catch((cause) => reportCaughtError('lyric-island.taskbar.side', cause))
-        }
-        target = computeLayout(nextSettings, nextPlacement)
-        snapped = side !== 'custom'
-        // When the side snaps, also restore the side's canonical x.
-        if (side !== 'custom' && result.side !== 'custom') target = { ...target, x: result.x }
+        nextPlacement = result.snapped
+          ? previous
+          : normalizePlacement({ ...previous, taskbarX: result.x })
+        nextSettings = { ...activeSettings, taskbarSide: result.side }
+        snapped = result.snapped
       }
 
+      const target = computeLayout(nextSettings, nextPlacement)
       setLocal(nextSettings, nextPlacement)
-      void writePlacement(storage, nextPlacement).catch((cause) =>
-        reportCaughtError('lyric-island.placement.save', cause)
-      )
-      const distance = Math.abs(target.x - current.x) + Math.abs(target.y - current.y)
-      if (distance < 0.5) {
+      const writes: Promise<unknown>[] = []
+      if (nextSettings.taskbarSide !== activeSettings.taskbarSide) {
+        writes.push(storage.set(SETTINGS_KEY, nextSettings))
+      }
+      if (nextPlacement !== previous) writes.push(writePlacement(storage, nextPlacement))
+      savingRef.current++
+      void Promise.allSettled(writes).then((results) => {
+        savingRef.current--
+        for (const result of results) {
+          if (result.status === 'rejected') reportCaughtError('lyric-island.placement.save', result.reason)
+        }
+      })
+      // When switching between horizontal and vertical edges, rotate the
+      // footprint around the cover, not the window's upper left corner.
+      const from = {
+        ...target,
+        x: current.x + (current.width - target.width) / 2,
+        y: current.y + (current.height - target.height) / 2
+      }
+      const distance = Math.abs(target.x - from.x) + Math.abs(target.y - from.y)
+      if (distance < 0.5 || reducedMotion()) {
         layoutRef.current = { ...target }
         send(target)
         return
       }
-      duration = snapped ? clamp(180 + distance * 1.4, 220, 420) : 180
-      animateTo(current, target, duration, snapped ? easeOutBack : easeOutCubic)
+      const duration = snapped ? clamp(180 + distance * 1.4, 220, 420) : 180
+      animateTo(from, target, duration, snapped && !activeSettings.collapsed ? easeOutBack : easeOutCubic)
     },
-    [animateTo, applyPull, send, setLocal, storage]
+    [animateTo, applyPull, send, setLocal, storage, toggleCollapsed]
   )
 
   // Sync layout when the window is resized by the page (width/height/font changes).
@@ -886,7 +910,7 @@ export function ControllerWindow() {
   const playing = status === 'playing'
   const busy = status === 'buffering' || status === 'loading'
   const showEq = mode === 'island' && settings.width >= 520
-  const mainClass = ['li-main', showScan ? '' : 'li-no-scan'].filter(Boolean).join(' ')
+  const mainClass = hasLyric ? 'li-main' : 'li-main li-no-scan'
   const subClass = [
     'li-sub',
     hasLyric && translation && settings.showTranslation ? 'li-translation' : ''
@@ -895,119 +919,156 @@ export function ControllerWindow() {
     .join(' ')
   const mainDistance = mainOverflow.distance
   const subDistance = subOverflow.distance
+  const metrics = screenMetrics()
+  const layout = computeLayout(settings, placement, metrics)
+  const size = notchSize(settings, metrics)
+  const edge = mode === 'island'
+    ? (compact && placement.drop ? placement.drop : nearestDock(layout, metrics, size.span)).edge
+    : undefined
+  const x = toVisualX(layout.x)
+  const y = toVisualY(layout.y)
+  const gap = Math.min(x, y, metrics.width - x - capsuleWidth(layout.width),
+    metrics.availHeight - y - capsuleHeight(layout.height))
+  const attached = edge && !compact && !dragging && gap <= EDGE_MARGIN + 1
+  const artwork = coverSource && coverSource !== failedCover ? (
+    <img src={coverSource} alt="" draggable={false} onError={() => setFailedCover(coverSource)} />
+  ) : NOTE_ICON
 
   return (
     <div
-      className="li-root"
+      className={`li-root ${attached ? 'li-attached' : ''} ${dragging ? 'li-moving' : ''}`}
+      data-edge={edge}
       style={style}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
+      onLostPointerCapture={finishDrag}
       onContextMenu={(event) => event.preventDefault()}
     >
       <style>{CSS}</style>
-      <div
-        ref={capsuleRef}
-        className={`li-capsule ${mode === 'taskbar' ? 'li-taskbar' : ''} ${dragging ? 'li-dragging' : ''}`}
-        role="status"
-        aria-live="off"
-      >
-        {settings.showCover && (
-          <div className={`li-cover ${playing ? 'li-playing' : ''}`}>
-            {coverSource ? (
-              <img src={coverSource} alt="" draggable={false} />
-            ) : (
-              NOTE_ICON
-            )}
-          </div>
-        )}
-        <div className="li-text">
-          <div className={mainClass} ref={mainOverflow.viewportRef}>
-            <div
-              key={mainText}
-              className={marqueeClass(mainDistance)}
-              style={marqueeStyle(mainDistance)}
-              ref={mainOverflow.contentRef}
-            >
-              <span className="li-layer">
-                <span className="li-base">{mainText}</span>
-                {showScan && (
-                  <span
-                    className="li-scan"
-                    style={{ clipPath: clip, WebkitClipPath: clip }}
-                    aria-hidden="true"
-                  >
-                    {mainText}
-                  </span>
-                )}
-              </span>
+      {compact ? (
+        <button
+          type="button"
+          className={`li-compact ${mode === 'taskbar' ? 'li-artwork' : 'li-drop'}`}
+          aria-label="展开歌词"
+          aria-expanded={false}
+          title={`${title ? title + ' · ' : ''}点击展开歌词，拖动调整位置`}
+          onClick={(event) => {
+            // Pointer taps are handled on release, separately from a completed drag.
+            if (event.detail === 0) toggleCollapsed()
+          }}
+        >
+          {mode === 'taskbar' ? artwork : <Droplet playing={playing} size={size}>{artwork}</Droplet>}
+        </button>
+      ) : (
+        <div
+          ref={capsuleRef}
+          className={`li-capsule ${mode === 'taskbar' ? 'li-taskbar' : ''} ${dragging ? 'li-dragging' : ''}`}
+          role="status"
+          aria-live="off"
+        >
+          {settings.showCover && (
+            <div className={`li-cover ${playing ? 'li-playing' : ''}`}>
+              {artwork}
+            </div>
+          )}
+          <div className="li-text" ref={textRef}>
+            <div className={mainClass} ref={mainOverflow.viewportRef}>
+              <div
+                key={mainText}
+                className={marqueeClass(mainDistance)}
+                style={marqueeStyle(mainDistance)}
+                ref={mainOverflow.contentRef}
+              >
+                <span className="li-layer">
+                  <span className="li-base">{mainText}</span>
+                  {hasLyric && (
+                    <span className="li-scan" aria-hidden="true">
+                      {mainText}
+                    </span>
+                  )}
+                </span>
+              </div>
+            </div>
+            <div className={subClass} ref={subOverflow.viewportRef}>
+              <div
+                key={subText}
+                className={marqueeClass(subDistance)}
+                style={marqueeStyle(subDistance)}
+                ref={subOverflow.contentRef}
+              >
+                <span className="li-base">{subText}</span>
+              </div>
             </div>
           </div>
-          <div className={subClass} ref={subOverflow.viewportRef}>
+          {showEq && (
             <div
-              key={subText}
-              className={marqueeClass(subDistance)}
-              style={marqueeStyle(subDistance)}
-              ref={subOverflow.contentRef}
+              className={`li-eq ${playing || busy ? 'li-live' : 'li-paused'}`}
+              aria-hidden="true"
             >
-              <span className="li-base">{subText}</span>
+              <i />
+              <i />
+              <i />
+              <i />
             </div>
+          )}
+          <div className="li-controls">
+            <button
+              type="button"
+              className="li-ctl"
+              aria-label="上一首"
+              title="上一首"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation()
+                control('previous')
+              }}
+            >
+              {PREV_ICON}
+            </button>
+            <button
+              type="button"
+              className="li-ctl li-ctl-play"
+              aria-label={playing ? '暂停' : '播放'}
+              title={playing ? '暂停' : '播放'}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation()
+                control(playing ? 'pause' : 'resume')
+              }}
+            >
+              {playing ? PAUSE_ICON : PLAY_ICON}
+            </button>
+            <button
+              type="button"
+              className="li-ctl"
+              aria-label="下一首"
+              title="下一首"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation()
+                control('next')
+              }}
+            >
+              {NEXT_ICON}
+            </button>
+            <button
+              type="button"
+              className="li-ctl li-fold"
+              aria-label="收起歌词"
+              aria-expanded={true}
+              title={mode === 'taskbar' ? '收起歌词，仅显示封面' : '收起歌词为贴边水滴'}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={toggleCollapsed}
+            >
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M3 6l5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
           </div>
         </div>
-        {showEq && (
-          <div
-            className={`li-eq ${playing || busy ? 'li-live' : 'li-paused'}`}
-            aria-hidden="true"
-          >
-            <i />
-            <i />
-            <i />
-            <i />
-          </div>
-        )}
-        <div className="li-controls">
-          <button
-            type="button"
-            className="li-ctl"
-            aria-label="上一首"
-            title="上一首"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              control('previous')
-            }}
-          >
-            {PREV_ICON}
-          </button>
-          <button
-            type="button"
-            className="li-ctl li-ctl-play"
-            aria-label={playing ? '暂停' : '播放'}
-            title={playing ? '暂停' : '播放'}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              control(playing ? 'pause' : 'resume')
-            }}
-          >
-            {playing ? PAUSE_ICON : PLAY_ICON}
-          </button>
-          <button
-            type="button"
-            className="li-ctl"
-            aria-label="下一首"
-            title="下一首"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              control('next')
-            }}
-          >
-            {NEXT_ICON}
-          </button>
-        </div>
-      </div>
+      )}
     </div>
   )
 }

@@ -16,13 +16,17 @@ import {
   SETTINGS_KEY,
   PLACEMENT_KEY,
   defaultPlacement,
+  EDGE_MARGIN,
   errorMessage,
   islandHeight,
+  moveIsland,
+  notchSize,
   normalizeRuntime,
   normalizeSettings,
   presetPlacement,
   readPlacement,
   readSettings,
+  toOuterY,
   writePlacement,
   type IslandPreset,
   type IslandSettings,
@@ -30,7 +34,7 @@ import {
   type RuntimeInfo,
   type TaskbarSide
 } from './config'
-import { applyController, closeController, updateController } from './window'
+import { applyController, closeController, updateController, WINDOW_ID } from './window'
 
 const CSS = `
 .li-page { display: flex; flex-direction: column; gap: 18px; max-width: 880px; color: var(--foreground, #eee); }
@@ -68,6 +72,7 @@ const CSS = `
   white-space: nowrap;
 }
 .li-seg button:hover { color: var(--foreground, #fff); }
+.li-seg button:disabled { opacity: .5; cursor: default; }
 .li-seg button[data-active="true"] { background: var(--background, #111); color: var(--foreground, #fff); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
 .li-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
 .li-preset {
@@ -115,7 +120,8 @@ const MODES: { value: 'island' | 'taskbar'; label: string }[] = [
 const TASKBAR_SIDES: { value: TaskbarSide; label: string }[] = [
   { value: 'left', label: '左侧' },
   { value: 'center', label: '居中' },
-  { value: 'right', label: '右侧' }
+  { value: 'right', label: '右侧' },
+  { value: 'custom', label: '自定义' }
 ]
 
 export function LyricIslandPage() {
@@ -164,7 +170,7 @@ export function LyricIslandPage() {
           readSettings(storage),
           readPlacement(storage)
         ])
-        if (disposed) return
+        if (disposed || dirtyRef.current) return
         const current = settingsRef.current
         const nextSig = JSON.stringify([nextSettings, nextPlacement])
         const currentSig = JSON.stringify([current ?? DEFAULT_SETTINGS, placementRef.current])
@@ -235,7 +241,7 @@ export function LyricIslandPage() {
       dirtyRef.current = true
       try {
         await storage.set(SETTINGS_KEY, next)
-        await writePlacement(storage, nextPlacement)
+        if (nextPlacement !== placementRef.current) await writePlacement(storage, nextPlacement)
         apply(next, nextPlacement)
         await syncWindow(next, nextPlacement)
         setError('')
@@ -262,10 +268,10 @@ export function LyricIslandPage() {
   const selectPreset = (preset: IslandPreset) => {
     if (!settingsRef.current || busy) return
     const next = normalizeSettings(settingsRef.current)
-    const nextPlacement: Placement = {
-      ...placementRef.current,
-      ...presetPlacement(preset, next.width, islandHeight(next))
-    }
+    const nextPlacement = moveIsland(
+      placementRef.current,
+      presetPlacement(preset, next.width, islandHeight(next))
+    )
     setBusy(true)
     safe(async () => {
       try {
@@ -305,23 +311,17 @@ export function LyricIslandPage() {
     )
   }
 
-  const activePreset = !placement.islandAnchor
-    ? undefined
-    : placement.islandAnchor === 'left'
-      ? placement.islandY && placement.islandY > 200
-        ? 'left-center'
-        : 'top-left'
-      : placement.islandAnchor === 'right'
-        ? placement.islandY && placement.islandY > 200
-          ? 'right-center'
-          : 'top-right'
-        : placement.islandY && placement.islandY > 200
-          ? 'bottom-center'
-          : 'top-center'
+  const anchor = placement.islandAnchor ?? (placement.islandX === undefined ? 'center' : undefined)
+  const activePreset = settings.mode === 'island' && ISLAND_PRESETS.find(({ id }) => {
+    const preset = presetPlacement(id, settings.width, islandHeight(settings))
+    return preset.islandAnchor === anchor && preset.islandY === (placement.islandY ?? toOuterY(EDGE_MARGIN))
+  })?.id
   const runtimeOn = settings.enabled
+  const size = notchSize(settings)
+  const noLyrics = runtime?.error === '暂无歌词'
   const state = !runtimeOn
     ? 'off'
-    : runtime?.error
+    : runtime?.error && !noLyrics
       ? 'err'
       : runtime?.loading
         ? 'wait'
@@ -334,7 +334,9 @@ export function LyricIslandPage() {
         : state === 'wait'
           ? '已启用 · 正在加载'
           : '已启用 · 正在显示'
-  const windowMode = settings.mode === 'taskbar' ? '任务栏歌词' : '灵动岛胶囊'
+  const windowMode = settings.mode === 'taskbar'
+    ? settings.collapsed ? '任务栏封面' : '任务栏歌词'
+    : settings.collapsed ? '贴边水滴' : '灵动岛胶囊'
 
   return (
     <div className="li-page">
@@ -373,7 +375,7 @@ export function LyricIslandPage() {
             <span className="li-status-key">窗口样式</span>
             <span className="li-status-val">{windowMode}</span>
           </div>
-          {runtime?.title || runtime?.text ? (
+          {runtimeOn && runtime && (runtime.title || runtime.text) ? (
             <>
               <div className="li-status-line">
                 <span className="li-status-key">正在播放</span>
@@ -384,7 +386,7 @@ export function LyricIslandPage() {
               </div>
               <div className="li-status-line">
                 <span className="li-status-key">当前歌词</span>
-                <span className="li-status-val">{runtime.text || '—'}</span>
+                <span className="li-status-val">{runtime.text || (noLyrics ? runtime.error : '—')}</span>
               </div>
               {runtime.translation ? (
                 <div className="li-status-line">
@@ -410,7 +412,7 @@ export function LyricIslandPage() {
               ) : null}
             </>
           ) : null}
-          {runtime?.error ? <div className="li-error">{runtime.error}</div> : null}
+          {state === 'err' && <div className="li-error">{runtime?.error}</div>}
         </div>
         {error ? <div className="li-error">{error}</div> : null}
       </div>
@@ -437,6 +439,29 @@ export function LyricIslandPage() {
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="li-row">
+          <div className="li-row-label">
+            <div className="li-row-title">收起歌词</div>
+            <div className="li-row-hint">
+              {settings.mode === 'island'
+                ? `水滴随胶囊宽度和字号缩放，当前为 ${size.span} × ${size.depth} px，封面直径 ${size.cover} px。`
+                : '收起后只显示当前歌曲封面。'}
+              {settings.clickThrough ? '已开启鼠标穿透，请在这里展开歌词。' : '单击即可展开歌词。'}
+            </div>
+          </div>
+          <button
+            className="li-switch"
+            data-on={settings.collapsed}
+            role="switch"
+            aria-checked={settings.collapsed}
+            aria-label="收起歌词"
+            disabled={busy}
+            onClick={() => update({ collapsed: !settings.collapsed })}
+          >
+            <span />
+          </button>
         </div>
 
         {settings.mode === 'island' ? (
@@ -466,7 +491,7 @@ export function LyricIslandPage() {
             <div className="li-row-label">
               <div className="li-row-title">任务栏位置</div>
               <div className="li-row-hint">
-                默认放在任务栏左侧空白区；也可以直接拖动任务栏上的胶囊到左/中/右吸附。居中/右侧可能与系统图标重叠。
+                拖动歌词条可吸附到左侧、居中或右侧。停在其他位置后，点「自定义」可回到上次拖放的位置。
               </div>
             </div>
             <div className="li-seg" role="tablist" aria-label="任务栏位置">
@@ -476,7 +501,7 @@ export function LyricIslandPage() {
                   role="tab"
                   aria-selected={settings.taskbarSide === side.value}
                   data-active={settings.taskbarSide === side.value}
-                  disabled={busy}
+                  disabled={busy || (side.value === 'custom' && placement.taskbarX === undefined)}
                   onClick={() => update({ taskbarSide: side.value })}
                 >
                   {side.label}
@@ -532,7 +557,7 @@ export function LyricIslandPage() {
       <div className="li-card">
         <div className="li-row">
           <div className="li-row-label">
-            <div className="li-row-title">显示封面</div>
+            <div className="li-row-title">展开时显示封面</div>
             <div className="li-row-hint">在胶囊左侧显示当前歌曲封面；无封面时显示音符占位。</div>
           </div>
           <button
@@ -589,23 +614,29 @@ export function LyricIslandPage() {
           </button>
           <button
             className="li-btn"
-            disabled={busy}
+            disabled={busy || !settings.enabled}
             onClick={() =>
               safe(async () => {
-                await syncWindow(settings, placementRef.current)
+                setBusy(true)
+                try {
+                  // Reassert topmost only on request. syncWindow also recreates a closed window.
+                  await windows.update(WINDOW_ID, { alwaysOnTop: false }).catch(() => undefined)
+                  await syncWindow(settings, placementRef.current)
+                  setError('')
+                } finally {
+                  setBusy(false)
+                }
               })
             }
           >
-            重新定位窗口
+            重新定位并置顶
           </button>
         </div>
       </div>
 
       <div className="li-note">
-        任务栏模式把歌词胶囊直接放在 Windows 任务栏内部（左侧空白区），窗口保持置顶，所以会盖在任务栏之上；请把它放在左侧空闲区或调窄宽度，避免遮挡系统图标。若不想与 Nons
-        内置桌面歌词重叠，可在 Nons 设置 → 外观 / 歌词中关闭内置桌面歌词。
-        胶囊右侧提供上一首 / 播放暂停 / 下一首按钮；长歌词超出宽度时会循环水平滚动。灵动岛靠近屏幕边缘或四角时会自动吸附，松手带水滴回弹动画。
-        毛玻璃效果通过透明窗口 + 背景高斯模糊实现，会实时模糊胶囊背后的桌面内容。
+        点击歌词右侧的向下箭头即可收起。任务栏模式建议选择空白区域，避免遮住系统图标。
+        插件仅使用 Nons 的窗口置顶功能。如果歌词或封面被任务栏挡住，请点击「重新定位并置顶」。
       </div>
     </div>
   )

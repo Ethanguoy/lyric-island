@@ -20,7 +20,6 @@ export function AutoStart() {
 
   useEffect(() => {
     if (ran.current) return
-    ran.current = true
     let disposed = false
     const start = async () => {
       const [settings, placement] = await Promise.all([
@@ -28,6 +27,8 @@ export function AutoStart() {
         readPlacement(storage)
       ])
       if (disposed) return
+      // A cancelled read (including Strict Mode's first mount) must not suppress the next start.
+      ran.current = true
       if (!settings.enabled) {
         await closeController(windows).catch(() => {
           // "关闭" when the window was never opened is expected to fail (not open yet).

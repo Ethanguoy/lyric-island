@@ -5,6 +5,7 @@ export type IslandAnchor = 'left' | 'center' | 'right'
 
 export interface IslandSettings {
   enabled: boolean
+  collapsed: boolean
   mode: IslandMode
   taskbarSide: TaskbarSide
   width: number
@@ -20,6 +21,13 @@ export interface Placement {
   islandY?: number
   islandAnchor?: IslandAnchor
   taskbarX?: number
+  drop?: DropDock
+}
+
+export interface DropDock {
+  edge: SnapEdge
+  /** Fraction of the usable travel along this edge. */
+  fraction: number
 }
 
 export interface RuntimeBounds {
@@ -105,11 +113,15 @@ export const MIN_FONT_SIZE = 11
 export const MAX_FONT_SIZE = 26
 
 export const SNAP_THRESHOLD = 40
-export const EDGE_MARGIN = 6
-export const BOTTOM_GAP = 12
+export const EDGE_MARGIN = WINDOW_PAD
+export const BOTTOM_GAP = EDGE_MARGIN
+// Coordinates of the original outline in Droplet.tsx, before scaling.
+export const NOTCH_PATH_WIDTH = 84
+export const NOTCH_PATH_HEIGHT = 40
 
 export const DEFAULT_SETTINGS: IslandSettings = {
   enabled: true,
+  collapsed: false,
   mode: 'taskbar',
   taskbarSide: 'left',
   width: 350,
@@ -166,6 +178,7 @@ export function normalizeSettings(raw: unknown): IslandSettings {
   const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   return {
     enabled: bool(value.enabled, DEFAULT_SETTINGS.enabled),
+    collapsed: bool(value.collapsed, false),
     mode: oneOf(value.mode, ['island', 'taskbar'] as const, DEFAULT_SETTINGS.mode),
     taskbarSide: oneOf(
       value.taskbarSide,
@@ -191,7 +204,24 @@ export function normalizePlacement(raw: unknown): Placement {
   if (value.islandAnchor === 'left' || value.islandAnchor === 'center' || value.islandAnchor === 'right') {
     placement.islandAnchor = value.islandAnchor
   }
+  const drop = value.drop as Partial<DropDock> | undefined
+  if (
+    drop && (drop.edge === 'left' || drop.edge === 'right' || drop.edge === 'top' || drop.edge === 'bottom') &&
+    typeof drop.fraction === 'number' && Number.isFinite(drop.fraction)
+  ) {
+    placement.drop = { edge: drop.edge, fraction: clamp(drop.fraction, 0, 1) }
+  }
   return placement
+}
+
+/** Replace only the active mode's coordinates. A free drag must also clear any old anchor. */
+export function moveIsland(previous: Placement, position: Placement): Placement {
+  return normalizePlacement({
+    taskbarX: previous.taskbarX,
+    islandAnchor: position.islandAnchor,
+    islandX: position.islandAnchor ? undefined : position.islandX,
+    islandY: position.islandY
+  })
 }
 
 export function normalizeRuntime(raw: unknown): RuntimeInfo {
@@ -349,9 +379,60 @@ export function taskbarDragBounds(
   }
 }
 
-export function computeLayout(settings: IslandSettings, placement: Placement): Layout {
-  const metrics = screenMetrics()
-  const capsuleW = Math.round(clamp(settings.width, MIN_WIDTH, Math.min(MAX_WIDTH, metrics.width)))
+/** Keep the default notch as deep as the expanded island. Limit how much
+ * extra lyric width affects the cover on very wide capsules. */
+export function notchSize(settings: IslandSettings, metrics = screenMetrics()) {
+  const width = Math.min(settings.width, metrics.width)
+  const widthScale = clamp(Math.sqrt(width / DEFAULT_SETTINGS.width), 0.9, 1.2)
+  const aspect = NOTCH_PATH_WIDTH / NOTCH_PATH_HEIGHT
+  const maxDepth = Math.floor(Math.min(metrics.width, metrics.availHeight) / aspect)
+  const depth = Math.min(Math.round(islandHeight(settings) * widthScale), maxDepth)
+  return { depth, span: Math.round(depth * aspect), cover: Math.round(depth * 0.8) }
+}
+
+/** Choose by the visible gap, keeping the centre along the selected edge. */
+export function nearestDock(layout: Layout, metrics: ScreenMetrics, span: number): DropDock {
+  const x = toVisualX(layout.x)
+  const y = toVisualY(layout.y)
+  const w = capsuleWidth(layout.width)
+  const h = capsuleHeight(layout.height)
+  const right = metrics.width - x - w
+  const bottom = metrics.availHeight - y - h
+  const vertical = Math.min(x, right) < Math.min(y, bottom)
+  const edge = vertical ? (x < right ? 'left' : 'right') : (y < bottom ? 'top' : 'bottom')
+  const centre = vertical ? y + h / 2 : x + w / 2
+  const travel = (vertical ? metrics.availHeight : metrics.width) - span
+  return { edge, fraction: clamp((centre - span / 2) / Math.max(1, travel), 0, 1) }
+}
+
+export function dropLayout(dock: DropDock, metrics: ScreenMetrics, size: ReturnType<typeof notchSize>): Layout {
+  const { edge, fraction } = dock
+  const vertical = edge === 'left' || edge === 'right'
+  const width = vertical ? size.depth : size.span
+  const height = vertical ? size.span : size.depth
+  const maxX = Math.max(0, metrics.width - width)
+  const maxY = Math.max(0, metrics.availHeight - height)
+  return {
+    x: toOuterX(edge === 'left' ? 0 : edge === 'right' ? maxX : fraction * maxX),
+    y: toOuterY(edge === 'top' ? 0 : edge === 'bottom' ? maxY : fraction * maxY),
+    width: windowWidth(width),
+    height: windowHeight(height)
+  }
+}
+
+export function computeLayout(
+  settings: IslandSettings, placement: Placement, metrics = screenMetrics()
+): Layout {
+  if (settings.collapsed && settings.mode === 'island') {
+    const size = notchSize(settings, metrics)
+    const dock = placement.drop ?? nearestDock(
+      computeLayout({ ...settings, collapsed: false }, placement, metrics), metrics, size.span
+    )
+    return dropLayout(dock, metrics, size)
+  }
+  const capsuleW = settings.collapsed
+    ? taskbarCapsuleHeight(metrics)
+    : Math.min(metrics.width, Math.round(clamp(settings.width, MIN_WIDTH, MAX_WIDTH)))
   const width = windowWidth(capsuleW)
 
   if (settings.mode === 'taskbar') {
@@ -369,10 +450,11 @@ export function computeLayout(settings: IslandSettings, placement: Placement): L
         visualX = metrics.width - capsuleW - 12
         break
       case 'custom': {
-        const outerX =
-          placement.taskbarX !== undefined
-            ? clamp(placement.taskbarX, toOuterX(0), toOuterX(metrics.width - capsuleW))
-            : toOuterX(12)
+        const outerX = clamp(
+          placement.taskbarX ?? toOuterX(12),
+          toOuterX(0),
+          toOuterX(metrics.width - capsuleW)
+        )
         return { x: Math.round(outerX), y: toOuterY(visualY), width, height }
       }
       default:
@@ -428,11 +510,10 @@ export function defaultPlacement(settings: IslandSettings): Placement {
 
 export function presetPlacement(
   preset: IslandPreset,
-  width: number,
+  _width: number,
   height: number = ISLAND_CAPSULE_HEIGHT
 ): Placement {
   const metrics = screenMetrics()
-  const capsuleW = Math.round(clamp(width, MIN_WIDTH, Math.min(MAX_WIDTH, metrics.width)))
   const capsuleH = Math.round(
     clamp(height, ISLAND_CAPSULE_HEIGHT, Math.max(ISLAND_CAPSULE_HEIGHT, metrics.availHeight))
   )
